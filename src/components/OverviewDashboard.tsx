@@ -1,4 +1,4 @@
-import React, { useState, useRef, useMemo } from 'react';
+import React, { useState, useRef, useMemo, useEffect } from 'react';
 import {
   Wallet,
   Activity,
@@ -21,6 +21,7 @@ import {
   Globe,
   SlidersHorizontal,
   CheckCircle2,
+  Tag,
 } from 'lucide-react';
 import { useHub } from '../context/HubContext';
 import { ServiceIcon } from './ServiceIcon';
@@ -55,6 +56,29 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<AccountFilter>('all');
   const scrollRef = useRef<HTMLDivElement>(null);
+  const cardRefs = useRef<Record<string, HTMLDivElement | null>>({});
+
+  // Auto-scroll carousel to keep the currently active account centered in view
+  useEffect(() => {
+    const rafId = requestAnimationFrame(() => {
+      const container = scrollRef.current;
+      const targetCard = cardRefs.current[activeAccountId];
+      if (!container || !targetCard) return;
+
+      const containerRect = container.getBoundingClientRect();
+      const cardRect = targetCard.getBoundingClientRect();
+      const delta =
+        cardRect.left +
+        cardRect.width / 2 -
+        (containerRect.left + containerRect.width / 2);
+
+      if (Math.abs(delta) > 2) {
+        container.scrollBy({ left: delta, behavior: 'smooth' });
+      }
+    });
+
+    return () => cancelAnimationFrame(rafId);
+  }, [activeAccountId, accounts.length]);
 
   // Scroll carousel left/right
   const handleScroll = (direction: 'left' | 'right') => {
@@ -255,6 +279,9 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
           >
             {/* Special First Card: "All Accounts / نمای کل هاب" */}
             <div
+              ref={(el) => {
+                cardRefs.current['all'] = el;
+              }}
               onClick={() => setActiveAccountId('all')}
               className={`cursor-pointer rounded-2xl p-3 transition-all duration-200 border min-w-[190px] sm:min-w-[215px] max-w-[230px] shrink-0 flex flex-col justify-between select-none card-hover btn-press ${
                 activeAccountId === 'all'
@@ -316,6 +343,9 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
               return (
                 <div
                   key={acc.id}
+                  ref={(el) => {
+                    cardRefs.current[acc.id] = el;
+                  }}
                   onClick={() => setActiveAccountId(acc.id)}
                   className={`cursor-pointer rounded-2xl p-3 transition-all duration-200 border min-w-[200px] sm:min-w-[230px] max-w-[250px] shrink-0 flex flex-col justify-between select-none card-hover btn-press ${
                     isSelected
@@ -397,6 +427,22 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                         style={{ width: `${percent}%` }}
                       />
                     </div>
+
+                    {/* Account Tags */}
+                    {acc.tags && acc.tags.length > 0 && (
+                      <div className="mt-2 flex items-center gap-1 flex-wrap">
+                        {acc.tags.map((tag) => (
+                          <span
+                            key={tag}
+                            className="inline-flex items-center gap-0.5 rounded-md bg-purple-500/15 border border-purple-500/30 px-1.5 py-0.5 text-[9px] font-sans font-medium text-purple-300 max-w-[105px]"
+                            title={tag}
+                          >
+                            <Tag className="h-2.5 w-2.5 text-purple-400 shrink-0" />
+                            <span className="truncate">{tag}</span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   {/* Bottom Metadata Tags */}

@@ -33,7 +33,7 @@ const AppContent: React.FC = () => {
 
   return (
     <div
-      className="min-h-screen w-full max-w-full overflow-x-hidden bg-neutral-950 text-neutral-100 antialiased selection:bg-purple-500/30 selection:text-purple-200 touch-pan-y"
+      className="min-h-screen w-full max-w-full overflow-x-clip bg-neutral-950 text-neutral-100 antialiased selection:bg-purple-500/30 selection:text-purple-200 touch-pan-y"
       onTouchStart={onTouchStart}
       onTouchEnd={onTouchEnd}
     >
