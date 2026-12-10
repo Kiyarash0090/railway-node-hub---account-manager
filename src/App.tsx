@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { HubProvider, useHub, useBackHandler } from './context/HubContext';
+import React, { useState, useRef } from 'react';
+import { HubProvider, useHub, useBackHandler, HubTab } from './context/HubContext';
 import { AuthGate } from './components/AuthGate';
 import { Header } from './components/Header';
 import { MobileTabBar } from './components/MobileTabBar';
@@ -15,15 +15,36 @@ const AppContent: React.FC = () => {
   const { activeTab, setActiveTab, showExitToast } = useHub();
 
   const [isDeployOpen, setIsDeployOpen] = useState(false);
+  const mainRef = useRef<HTMLElement>(null);
 
   // Mobile back button: closes DeployModal if open
   useBackHandler(isDeployOpen, () => setIsDeployOpen(false));
 
+  // Keep directional animation class stable for the lifetime of each activeTab mount
+  // so background context updates never swap className mid-animation.
+  const lastAnimRef = useRef<{ tab: HubTab; animClass: string }>({
+    tab: activeTab,
+    animClass: 'page-transition',
+  });
+  if (lastAnimRef.current.tab !== activeTab) {
+    const prevIndex = MOBILE_NAV_TABS.indexOf(lastAnimRef.current.tab);
+    const nextIndex = MOBILE_NAV_TABS.indexOf(activeTab);
+    const animClass =
+      prevIndex !== -1 && nextIndex !== -1
+        ? nextIndex > prevIndex
+          ? 'page-transition-from-left'
+          : 'page-transition-from-right'
+        : 'page-transition';
+    lastAnimRef.current = { tab: activeTab, animClass };
+  }
+  const pageTransitionClass = lastAnimRef.current.animClass;
+
   // Touch gesture support: swipe left/right between tabs on mobile
-  const { onTouchStart, onTouchEnd } = useMobileSwipe({
+  const { onTouchStart, onTouchMove, onTouchEnd, onTouchCancel } = useMobileSwipe({
     tabs: MOBILE_NAV_TABS,
     activeTab,
     onTabChange: setActiveTab,
+    containerRef: mainRef,
     disabled: isDeployOpen,
   });
 
@@ -35,7 +56,9 @@ const AppContent: React.FC = () => {
     <div
       className="min-h-screen w-full max-w-full overflow-x-clip bg-neutral-950 text-neutral-100 antialiased selection:bg-purple-500/30 selection:text-purple-200 touch-pan-y"
       onTouchStart={onTouchStart}
+      onTouchMove={onTouchMove}
       onTouchEnd={onTouchEnd}
+      onTouchCancel={onTouchCancel}
     >
 
       {/* Top Navbar */}
@@ -43,9 +66,12 @@ const AppContent: React.FC = () => {
         onOpenAddAccount={handleOpenAddAccount}
       />
 
-      {/* Main Content Area with fluid swipe & fade transitions */}
-      <main className="mx-auto w-full max-w-7xl px-2.5 py-4 sm:px-6 pb-28 lg:pb-8">
-        <div key={activeTab} className="page-transition">
+      {/* Main Content Area with fluid swipe & slide transitions */}
+      <main
+        ref={mainRef}
+        className="mx-auto w-full max-w-7xl px-2.5 py-4 sm:px-6 pb-28 lg:pb-8 overflow-x-clip"
+      >
+        <div key={activeTab} className={pageTransitionClass}>
           {activeTab === 'dashboard' && (
             <OverviewDashboard
               onOpenAddAccount={handleOpenAddAccount}

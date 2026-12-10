@@ -85,6 +85,28 @@
   }
 }
 
+@keyframes pageSlideFromLeft {
+  0% {
+    opacity: 0.2;
+    transform: translate3d(-22%, 0, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes pageSlideFromRight {
+  0% {
+    opacity: 0.2;
+    transform: translate3d(22%, 0, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
 @keyframes modalBackdropFade {
   from {
     opacity: 0;
@@ -162,8 +184,30 @@
 
 /* Fluid UI Classes */
 .page-transition {
-  animation: pageFadeSlide 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-  will-change: transform, opacity;
+  animation: pageFadeSlide 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.page-transition-from-left {
+  animation: pageSlideFromLeft 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.page-transition-from-right {
+  animation: pageSlideFromRight 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes drawerSlideUp {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 36px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.drawer-anim {
+  animation: drawerSlideUp 0.26s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .modal-backdrop-anim {

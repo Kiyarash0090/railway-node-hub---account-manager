@@ -16,11 +16,21 @@ import {
   Globe,
   Sparkles,
   ArrowUpDown,
+  ChevronDown,
+  MapPin,
 } from 'lucide-react';
 import { useHub, useBackHandler } from '../context/HubContext';
 import { regionLabel, RAILWAY_REGIONS } from '../types';
 import { setRailwayRegion } from '../services/railwayApi';
 import { extractApiError } from '../utils/githubRepo';
+
+const REGION_META: Record<string, { subtitle: string; badge: string }> = {
+  iad: { subtitle: 'شرق آمریکا — ویرجینیا', badge: 'US-E' },
+  pdx: { subtitle: 'غرب آمریکا — اورگن', badge: 'US-W' },
+  sfo: { subtitle: 'غرب آمریکا — کالیفرنیا', badge: 'US-W' },
+  ams: { subtitle: 'اروپا — آمستردام', badge: 'EU-W' },
+  sin: { subtitle: 'آسیا — سنگاپور', badge: 'ASIA' },
+};
 
 interface AccountsManagerProps {
   onOpenDeploy: () => void;
@@ -57,16 +67,32 @@ export const AccountsManager: React.FC<AccountsManagerProps> = ({
   const [sortBy, setSortBy] = useState<SortBy>('highest-credit');
 
   // Region & Tag state
+  const [openRegionAccountId, setOpenRegionAccountId] = useState<string | null>(null);
   const [regionSavingId, setRegionSavingId] = useState<string | null>(null);
-  const [regionErrorId, setRegionErrorId] = useState<string | null>(null);
+  const [regionSavingCode, setRegionSavingCode] = useState<string | null>(null);
+  const [regionErrorMsg, setRegionErrorMsg] = useState<string | null>(null);
   const [editingTagsId, setEditingTagsId] = useState<string | null>(null);
   const [tagDraft, setTagDraft] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
-  // Mobile Back Button: close add drawer, tag editor, or delete confirm
+  // Mobile Back Button: close add drawer, region drawer, tag editor, or delete confirm
   useBackHandler(isAdding && accounts.length > 0, () => setIsAdding(false));
+  useBackHandler(Boolean(openRegionAccountId), () => {
+    if (!regionSavingId) setOpenRegionAccountId(null);
+  });
   useBackHandler(Boolean(editingTagsId), () => setEditingTagsId(null));
   useBackHandler(Boolean(confirmDeleteId), () => setConfirmDeleteId(null));
+
+  React.useEffect(() => {
+    if (!openRegionAccountId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !regionSavingId) {
+        setOpenRegionAccountId(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [openRegionAccountId, regionSavingId]);
 
   React.useEffect(() => {
     if (accounts.length === 0) {
@@ -124,9 +150,13 @@ export const AccountsManager: React.FC<AccountsManagerProps> = ({
   };
 
   const handleRegionChange = async (acc: (typeof accounts)[number], code: string) => {
-    if (!code || code === acc.preferredRegion) return;
+    if (!code || code === acc.preferredRegion) {
+      setOpenRegionAccountId(null);
+      return;
+    }
     setRegionSavingId(acc.id);
-    setRegionErrorId(null);
+    setRegionSavingCode(code);
+    setRegionErrorMsg(null);
     try {
       const res = await setRailwayRegion({
         token: acc.token,
@@ -148,11 +178,14 @@ export const AccountsManager: React.FC<AccountsManagerProps> = ({
         `ریجن پیش‌فرض اکانت ${acc.name} به ${regionLabel(code)} تغییر کرد. سرویس‌های جدید در این ریجن ساخته می‌شوند؛ سرویس‌های موجود جابه‌جا نمی‌شوند.`,
         'info'
       );
+      setOpenRegionAccountId(null);
     } catch (e: any) {
-      setRegionErrorId(acc.id);
-      sendCustomAlert('خطا در تغییر ریجن', e.message || 'تغییر ریجن اکانت ناموفق بود', 'warning');
+      const msg = e.message || 'تغییر ریجن اکانت ناموفق بود';
+      setRegionErrorMsg(msg);
+      sendCustomAlert('خطا در تغییر ریجن', msg, 'warning');
     } finally {
       setRegionSavingId(null);
+      setRegionSavingCode(null);
     }
   };
 
@@ -180,6 +213,9 @@ export const AccountsManager: React.FC<AccountsManagerProps> = ({
         return nameMatch || emailMatch || planMatch || tagMatch || regionMatch;
       })
       .sort((a, b) => {
+        if (a.id === activeAccountId && b.id !== activeAccountId) return -1;
+        if (b.id === activeAccountId && a.id !== activeAccountId) return 1;
+
         if (sortBy === 'highest-credit') return b.creditRemaining - a.creditRemaining;
         if (sortBy === 'lowest-credit') return a.creditRemaining - b.creditRemaining;
         if (sortBy === 'name') return a.name.localeCompare(b.name);
@@ -195,7 +231,7 @@ export const AccountsManager: React.FC<AccountsManagerProps> = ({
         }
         return 0;
       });
-  }, [accounts, statusFilter, searchQuery, sortBy]);
+  }, [accounts, activeAccountId, statusFilter, searchQuery, sortBy]);
 
   // Aggregate Stats
   const totalBalance = useMemo(() => accounts.reduce((acc, a) => acc + a.creditRemaining, 0), [accounts]);
@@ -711,40 +747,40 @@ export const AccountsManager: React.FC<AccountsManagerProps> = ({
                         {acc.creditExpiresInDays} روز تا انقضا
                       </span>
                     )}
-                    <div className="flex items-center gap-2 rounded-xl border border-neutral-800/90 bg-neutral-950/80 px-2.5 py-1 text-[11px] shadow-sm transition-all hover:border-purple-500/40 focus-within:border-purple-500/60 focus-within:ring-1 focus-within:ring-purple-500/20">
+                    <button
+                      type="button"
+                      disabled={regionSavingId === acc.id}
+                      aria-expanded={openRegionAccountId === acc.id}
+                      onClick={() => {
+                        setRegionErrorMsg(null);
+                        setOpenRegionAccountId((prev) => (prev === acc.id ? null : acc.id));
+                      }}
+                      className={`flex items-center gap-2 rounded-xl border px-2.5 py-1.5 text-[11px] shadow-sm transition-all active:scale-[0.98] disabled:opacity-60 btn-press ${
+                        openRegionAccountId === acc.id
+                          ? 'border-purple-500/60 bg-purple-500/15 ring-1 ring-purple-500/30'
+                          : 'border-neutral-800/90 bg-neutral-950/80 hover:border-purple-500/45 hover:bg-neutral-900'
+                      }`}
+                    >
                       <Globe className="h-3.5 w-3.5 text-purple-400 shrink-0" />
                       <span className="text-neutral-400 font-medium">ریجن:</span>
                       {regionSavingId === acc.id ? (
-                        <div className="flex items-center gap-1 text-purple-300 text-[10px] font-mono">
+                        <span className="flex items-center gap-1 text-purple-300 text-[10px] font-mono">
                           <RefreshCw className="h-3 w-3 animate-spin text-purple-400" />
                           <span>در حال ذخیره...</span>
-                        </div>
+                        </span>
                       ) : (
-                        <select
-                          value={acc.preferredRegion || ''}
-                          disabled={regionSavingId === acc.id}
-                          onChange={(e) => handleRegionChange(acc, e.target.value)}
-                          className="rounded-lg bg-transparent text-purple-200 hover:text-purple-100 font-sans font-semibold text-[11px] focus:outline-none cursor-pointer py-0 px-1 border-none disabled:opacity-50"
-                        >
-                          {!acc.preferredRegion && (
-                            <option value="" className="bg-neutral-900 text-neutral-400">
-                              — در حال دریافت —
-                            </option>
-                          )}
-                          {acc.preferredRegion &&
-                            !RAILWAY_REGIONS.some((r) => r.code === acc.preferredRegion) && (
-                              <option value={acc.preferredRegion} className="bg-neutral-900 text-neutral-200">
-                                {acc.preferredRegion}
-                              </option>
-                            )}
-                          {RAILWAY_REGIONS.map((r) => (
-                            <option key={r.code} value={r.code} className="bg-neutral-900 text-neutral-200 py-1">
-                              {r.label}
-                            </option>
-                          ))}
-                        </select>
+                        <>
+                          <span className="text-purple-200 font-sans font-semibold">
+                            {acc.preferredRegion ? regionLabel(acc.preferredRegion) : 'انتخاب ریجن'}
+                          </span>
+                          <ChevronDown
+                            className={`h-3.5 w-3.5 text-neutral-400 shrink-0 transition-transform duration-200 ${
+                              openRegionAccountId === acc.id ? 'rotate-180 text-purple-300' : ''
+                            }`}
+                          />
+                        </>
                       )}
-                    </div>
+                    </button>
                   </div>
 
                   <div className="flex items-center gap-2">
@@ -764,6 +800,106 @@ export const AccountsManager: React.FC<AccountsManagerProps> = ({
                     >
                       {confirmDeleteId === acc.id ? 'تأیید حذف' : 'حذف'}
                     </button>
+                  </div>
+                </div>
+
+                {/* Inline Sliding Region Drawer Bar (نوار کشویی انتخاب ریجن) */}
+                <div
+                  data-no-swipe
+                  className={`grid transition-all duration-300 ease-out ${
+                    openRegionAccountId === acc.id
+                      ? 'grid-rows-[1fr] opacity-100 mt-3'
+                      : 'grid-rows-[0fr] opacity-0 mt-0 pointer-events-none'
+                  }`}
+                >
+                  <div className="overflow-hidden">
+                    <div className="rounded-2xl border border-purple-500/30 bg-neutral-950/90 p-3 shadow-inner">
+                      <div className="flex items-center justify-between gap-2 pb-2 mb-2.5 border-b border-neutral-800/80">
+                        <div className="flex items-center gap-1.5 text-[11px] font-bold text-purple-200">
+                          <MapPin className="h-3.5 w-3.5 text-purple-400 shrink-0" />
+                          <span>انتخاب ریجن سرور (اعمال روی سرویس‌های جدید)</span>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={regionSavingId === acc.id}
+                          onClick={() => setOpenRegionAccountId(null)}
+                          className="rounded-lg p-1 text-neutral-400 hover:bg-neutral-800 hover:text-white transition disabled:opacity-50"
+                          title="بستن کشو"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+
+                      {regionErrorMsg && openRegionAccountId === acc.id && (
+                        <div className="mb-2.5 flex items-center gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-2.5 py-2 text-[11px] text-rose-300">
+                          <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                          <span>{regionErrorMsg}</span>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                        {[
+                          ...(acc.preferredRegion &&
+                          !RAILWAY_REGIONS.some((r) => r.code === acc.preferredRegion)
+                            ? [
+                                {
+                                  code: acc.preferredRegion,
+                                  label: acc.preferredRegion,
+                                },
+                              ]
+                            : []),
+                          ...RAILWAY_REGIONS,
+                        ].map((r) => {
+                          const isCurrent = acc.preferredRegion === r.code;
+                          const isSavingThis =
+                            regionSavingId === acc.id && regionSavingCode === r.code;
+                          const meta = REGION_META[r.code];
+
+                          return (
+                            <button
+                              key={r.code}
+                              type="button"
+                              disabled={regionSavingId === acc.id}
+                              onClick={() => handleRegionChange(acc, r.code)}
+                              className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-right transition-all btn-press disabled:opacity-60 ${
+                                isCurrent
+                                  ? 'border-purple-500/60 bg-purple-500/15 ring-1 ring-purple-500/30'
+                                  : 'border-neutral-800 bg-neutral-900/70 hover:border-neutral-700 hover:bg-neutral-800/70'
+                              }`}
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span
+                                  dir="ltr"
+                                  className={`flex h-7 w-10 shrink-0 items-center justify-center rounded-lg font-mono text-[10px] font-bold uppercase border ${
+                                    isCurrent
+                                      ? 'bg-purple-600/30 border-purple-400/40 text-purple-200'
+                                      : 'bg-neutral-950 border-neutral-800 text-neutral-400'
+                                  }`}
+                                >
+                                  {meta?.badge || r.code}
+                                </span>
+                                <div className="min-w-0">
+                                  <div className="text-[11px] font-bold text-white truncate" dir="ltr">
+                                    {r.label}
+                                  </div>
+                                  <div className="text-[10px] text-neutral-400 truncate">
+                                    {meta?.subtitle || `کد: ${r.code}`}
+                                  </div>
+                                </div>
+                              </div>
+
+                              <div className="shrink-0">
+                                {isSavingThis ? (
+                                  <RefreshCw className="h-3.5 w-3.5 animate-spin text-purple-400" />
+                                ) : isCurrent ? (
+                                  <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                                ) : null}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
                   </div>
                 </div>
 
