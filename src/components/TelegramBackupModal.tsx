@@ -35,13 +35,13 @@ type Busy = 'save' | 'test' | 'backup' | 'restore-tg' | 'restore-file' | null;
 type ConfirmStep = 'tg' | 'file' | null;
 
 const inputClass =
-  'w-full rounded-xl border border-neutral-800 bg-neutral-950 px-3 py-2 text-xs text-white placeholder:text-neutral-600 focus:border-sky-500/50 focus:outline-none transition';
+  'glass-input w-full rounded-xl px-3 py-2 text-xs placeholder:text-white/40 transition';
 
 const secondaryBtn =
-  'flex items-center justify-center gap-1.5 rounded-xl border border-neutral-800 bg-neutral-950 px-3 py-2 text-xs font-bold text-neutral-200 hover:border-neutral-700 hover:bg-neutral-800 transition disabled:opacity-40 disabled:cursor-not-allowed btn-press';
+  'flex items-center justify-center gap-1.5 rounded-xl border border-white/20 bg-white/[0.06] px-3 py-2 text-xs font-bold text-white hover:border-white/40 hover:bg-white/[0.12] transition disabled:opacity-40 disabled:cursor-not-allowed btn-press';
 
 const primaryBtn =
-  'flex items-center justify-center gap-1.5 rounded-xl bg-sky-500 px-3 py-2 text-xs font-bold text-white hover:bg-sky-600 transition disabled:opacity-40 disabled:cursor-not-allowed btn-press';
+  'flex items-center justify-center gap-1.5 rounded-xl bg-white px-3 py-2 text-xs font-bold text-black shadow-[0_0_20px_rgba(255,255,255,0.16)] hover:bg-white/90 transition disabled:opacity-40 disabled:cursor-not-allowed btn-press';
 
 export const TelegramBackupModal: React.FC<TelegramBackupModalProps> = ({ isOpen, onClose }) => {
   const [config, setConfig] = useState<TelegramConfig | null>(null);
@@ -253,27 +253,27 @@ export const TelegramBackupModal: React.FC<TelegramBackupModalProps> = ({ isOpen
 
   return (
     <div
-      className="fixed inset-0 z-[2000] flex items-center justify-center p-3 sm:p-6 bg-black/80 backdrop-blur-md modal-backdrop-anim"
+      className="fixed inset-0 z-[2000] flex items-center justify-center p-3 sm:p-6 bg-black/75 backdrop-blur-lg modal-backdrop-anim"
       onClick={onClose}
     >
       <div
-        className="w-[94vw] max-w-2xl rounded-3xl border border-neutral-800 bg-neutral-900 shadow-2xl overflow-hidden max-h-[88vh] max-h-[88dvh] modal-content-anim flex flex-col"
+        className="glass-modal w-[94vw] max-w-2xl rounded-3xl overflow-hidden max-h-[88vh] max-h-[88dvh] modal-content-anim flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Pinned Modal Header */}
-        <div className="flex items-center justify-between px-4 sm:px-6 py-3.5 sm:py-4 bg-neutral-900 border-b border-neutral-800 shrink-0">
+        <div className="flex items-center justify-between px-4 sm:px-6 py-3.5 sm:py-4 bg-white/[0.03] border-b border-white/15 shrink-0">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-2xl bg-sky-500/20 text-sky-400 ring-1 ring-sky-500/30 shrink-0">
+            <div className="flex h-9 w-9 items-center justify-center rounded-2xl border border-white/25 bg-white/10 text-white shrink-0">
               <Send className="h-4 w-4 sm:h-5 sm:w-5" />
             </div>
             <div>
               <h2 className="text-sm sm:text-base font-black text-white">پشتیبان‌گیری و بازیابی دیتابیس</h2>
-              <p className="text-[11px] text-neutral-400">ارسال بک‌اپ به تلگرام/بله یا دانلود/بازیابی فایل JSON</p>
+              <p className="text-[11px] text-white/60">ارسال بک‌اپ به تلگرام/بله یا دانلود/بازیابی فایل JSON</p>
             </div>
           </div>
           <button
             onClick={onClose}
-            className="rounded-xl border border-neutral-800 p-1.5 text-neutral-400 hover:text-white hover:bg-neutral-800 transition shrink-0"
+            className="rounded-xl border border-white/15 bg-white/[0.04] p-1.5 text-white/65 hover:text-white hover:border-white/35 hover:bg-white/[0.1] transition shrink-0"
           >
             <X className="h-4 w-4" />
           </button>
@@ -283,7 +283,7 @@ export const TelegramBackupModal: React.FC<TelegramBackupModalProps> = ({ isOpen
         <div className="p-4 sm:p-6 overflow-y-auto space-y-4 flex-1 custom-scrollbar">
           {/* Restored success card */}
           {restored && (
-            <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-4 flex items-center gap-2.5 text-xs text-emerald-300">
+            <div className="rounded-2xl border border-emerald-400/35 bg-emerald-500/10 p-4 flex items-center gap-2.5 text-xs text-emerald-300">
               <CheckCircle2 className="h-5 w-5 shrink-0" />
               <span className="font-bold">بازیابی انجام شد — در حال بارگذاری مجدد…</span>
             </div>
@@ -294,8 +294,8 @@ export const TelegramBackupModal: React.FC<TelegramBackupModalProps> = ({ isOpen
             <div
               className={`rounded-2xl border p-3 text-xs flex items-start gap-2 ${
                 feedback.kind === 'success'
-                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                  : 'border-rose-500/30 bg-rose-500/10 text-rose-300'
+                  ? 'border-emerald-400/35 bg-emerald-500/10 text-emerald-300'
+                  : 'border-rose-400/35 bg-rose-500/10 text-rose-300'
               }`}
             >
               {feedback.kind === 'success' ? (
@@ -308,19 +308,19 @@ export const TelegramBackupModal: React.FC<TelegramBackupModalProps> = ({ isOpen
           )}
 
           {/* 1) Telegram Connection */}
-          <div className="rounded-2xl border border-neutral-800 bg-neutral-950/70 p-3.5 space-y-3">
-            <div className="flex items-center gap-1.5 text-xs font-bold text-neutral-300">
-              <Send className="h-3.5 w-3.5 text-sky-400" />
+          <div className="glass-well rounded-2xl p-3.5 space-y-3">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-white">
+              <Send className="h-3.5 w-3.5 text-white/80" />
               تلگرام (Telegram)
             </div>
             <div className="space-y-1">
-              <p className="text-[10px] text-neutral-600">
+              <p className="text-[10px] text-white/55">
                 API: api.telegram.org — توکن از @BotFather بگیرید
               </p>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div className="space-y-1">
-                <label className="text-[10px] text-neutral-500">توکن ربات (Bot Token)</label>
+                <label className="text-[10px] text-white/65">توکن ربات (Bot Token)</label>
                 <input
                   type="password"
                   autoComplete="off"
@@ -333,7 +333,7 @@ export const TelegramBackupModal: React.FC<TelegramBackupModalProps> = ({ isOpen
                 />
               </div>
               <div className="space-y-1">
-                <label className="text-[10px] text-neutral-500">شناسه چت (Chat ID)</label>
+                <label className="text-[10px] text-white/65">شناسه چت (Chat ID)</label>
                 <input
                   type="text"
                   autoComplete="off"
@@ -356,35 +356,35 @@ export const TelegramBackupModal: React.FC<TelegramBackupModalProps> = ({ isOpen
                 {busy === 'test' ? 'در حال تست…' : 'تست اتصال تلگرام'}
               </button>
             </div>
-            <label className="flex items-center gap-2 text-[11px] text-neutral-300 cursor-pointer">
+            <label className="flex items-center gap-2 text-[11px] text-white/80 cursor-pointer">
               <input
                 type="checkbox"
                 checked={telegramEnabled}
                 onChange={(e) => setTelegramEnabled(e.target.checked)}
                 disabled={busy !== null}
-                className="rounded border-neutral-700"
+                className="rounded border-white/30 bg-black/50 accent-white"
               />
               فعال‌سازی ربات تلگرام
             </label>
-            <p className="text-[10px] text-neutral-600">
+            <p className="text-[10px] text-white/50">
               توکن از @BotFather و شناسه چت را از ربات‌هایی مثل @userinfobot بگیرید.
             </p>
           </div>
 
           {/* 2) Bale Connection */}
-          <div className="rounded-2xl border border-neutral-800 bg-neutral-950/70 p-3.5 space-y-3">
-            <div className="flex items-center gap-1.5 text-xs font-bold text-neutral-300">
-              <Send className="h-3.5 w-3.5 text-sky-400" />
+          <div className="glass-well rounded-2xl p-3.5 space-y-3">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-white">
+              <Send className="h-3.5 w-3.5 text-white/80" />
               بله (Bale)
             </div>
             <div className="space-y-1">
-              <p className="text-[10px] text-neutral-600">
+              <p className="text-[10px] text-white/55">
                 API: tapi.bale.ai — توکن از @BotFather_bale بگیرید
               </p>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div className="space-y-1">
-                <label className="text-[10px] text-neutral-500">توکن ربات (Bot Token)</label>
+                <label className="text-[10px] text-white/65">توکن ربات (Bot Token)</label>
                 <input
                   type="password"
                   autoComplete="off"
@@ -397,7 +397,7 @@ export const TelegramBackupModal: React.FC<TelegramBackupModalProps> = ({ isOpen
                 />
               </div>
               <div className="space-y-1">
-                <label className="text-[10px] text-neutral-500">شناسه چت (Chat ID)</label>
+                <label className="text-[10px] text-white/65">شناسه چت (Chat ID)</label>
                 <input
                   type="text"
                   autoComplete="off"
@@ -420,17 +420,17 @@ export const TelegramBackupModal: React.FC<TelegramBackupModalProps> = ({ isOpen
                 {busy === 'test' ? 'در حال تست…' : 'تست اتصال بله'}
               </button>
             </div>
-            <label className="flex items-center gap-2 text-[11px] text-neutral-300 cursor-pointer">
+            <label className="flex items-center gap-2 text-[11px] text-white/80 cursor-pointer">
               <input
                 type="checkbox"
                 checked={baleEnabled}
                 onChange={(e) => setBaleEnabled(e.target.checked)}
                 disabled={busy !== null}
-                className="rounded border-neutral-700"
+                className="rounded border-white/30 bg-black/50 accent-white"
               />
               فعال‌سازی ربات بله
             </label>
-            <p className="text-[10px] text-neutral-600">
+            <p className="text-[10px] text-white/50">
               توکن از @BotFather_bale و شناسه چت را با دستور /getid یا ابزار مشابه بگیرید.
             </p>
           </div>
@@ -453,61 +453,59 @@ export const TelegramBackupModal: React.FC<TelegramBackupModalProps> = ({ isOpen
           </div>
 
           {/* Bot settings */}
-          <div className="rounded-2xl border border-sky-500/20 bg-sky-500/5 p-3.5 space-y-3">
+          <div className="glass-well rounded-2xl border-white/20 p-3.5 space-y-3">
             <div className="flex items-center justify-between">
-              <div className="flex items-center gap-1.5 text-xs font-bold text-sky-300">
-                <Send className="h-3.5 w-3.5" />
+              <div className="flex items-center gap-1.5 text-xs font-bold text-white">
+                <Send className="h-3.5 w-3.5 text-white/80" />
                 تنظیمات ربات
               </div>
               {botStatus && (
                 <span
-                  className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                    botStatus.enabled
-                      ? 'bg-emerald-500/20 text-emerald-300'
-                      : 'bg-neutral-800 text-neutral-400'
+                  className={`text-[11px] font-semibold ${
+                    botStatus.enabled ? 'text-emerald-400' : 'text-white/50'
                   }`}
                 >
-                  {botStatus.enabled ? 'فعال' : 'غیرفعال'}
+                  · {botStatus.enabled ? 'فعال' : 'غیرفعال'}
                 </span>
               )}
             </div>
 
             <div className="space-y-2">
-              <label className="flex items-center gap-2 text-[11px] text-neutral-300 cursor-pointer">
+              <label className="flex items-center gap-2 text-[11px] text-white/80 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={botEnabled}
                   onChange={(e) => setBotEnabled(e.target.checked)}
                   disabled={busy !== null}
-                  className="rounded border-neutral-700"
+                  className="rounded border-white/30 bg-black/50 accent-white"
                 />
                 فعال‌سازی ربات (polling)
               </label>
 
-              <label className="flex items-center gap-2 text-[11px] text-neutral-300 cursor-pointer">
+              <label className="flex items-center gap-2 text-[11px] text-white/80 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={notificationsEnabled}
                   onChange={(e) => setNotificationsEnabled(e.target.checked)}
                   disabled={busy !== null}
-                  className="rounded border-neutral-700"
+                  className="rounded border-white/30 bg-black/50 accent-white"
                 />
                 اعلان‌های خودکار
               </label>
 
-              <label className="flex items-center gap-2 text-[11px] text-neutral-300 cursor-pointer">
+              <label className="flex items-center gap-2 text-[11px] text-white/80 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={monitorEnabled}
                   onChange={(e) => setMonitorEnabled(e.target.checked)}
                   disabled={busy !== null}
-                  className="rounded border-neutral-700"
+                  className="rounded border-white/30 bg-black/50 accent-white"
                 />
                 مانیتور خودکار سرویس‌ها و اعتبار
               </label>
 
               {monitorEnabled && (
-                <div className="flex items-center gap-2 text-[11px] text-neutral-400">
+                <div className="flex items-center gap-2 text-[11px] text-white/65">
                   <span>بازه مانیتور (دقیقه):</span>
                   <input
                     type="number"
@@ -516,12 +514,12 @@ export const TelegramBackupModal: React.FC<TelegramBackupModalProps> = ({ isOpen
                     value={monitorInterval}
                     onChange={(e) => setMonitorInterval(Number(e.target.value))}
                     disabled={busy !== null}
-                    className="w-16 rounded-lg border border-neutral-800 bg-neutral-950 px-2 py-1 text-xs text-white focus:border-sky-500/50 focus:outline-none"
+                    className="glass-input w-16 rounded-lg px-2 py-1 text-xs font-mono tabular-nums"
                   />
                 </div>
               )}
 
-              <div className="flex items-center gap-2 text-[11px] text-neutral-400">
+              <div className="flex items-center gap-2 text-[11px] text-white/65">
                 <span>آستانهٔ هشدار اعتبار (٪):</span>
                 <input
                   type="number"
@@ -530,7 +528,7 @@ export const TelegramBackupModal: React.FC<TelegramBackupModalProps> = ({ isOpen
                   value={Math.round(creditThreshold * 100)}
                   onChange={(e) => setCreditThreshold(Number(e.target.value) / 100)}
                   disabled={busy !== null}
-                  className="w-16 rounded-lg border border-neutral-800 bg-neutral-950 px-2 py-1 text-xs text-white focus:border-sky-500/50 focus:outline-none"
+                  className="glass-input w-16 rounded-lg px-2 py-1 text-xs font-mono tabular-nums"
                 />
               </div>
 
@@ -538,9 +536,9 @@ export const TelegramBackupModal: React.FC<TelegramBackupModalProps> = ({ isOpen
           </div>
 
           {/* 2) Backup */}
-          <div className="rounded-2xl border border-neutral-800 bg-neutral-950/70 p-3.5 space-y-3">
-            <div className="flex items-center gap-1.5 text-xs font-bold text-neutral-300">
-              <DatabaseBackup className="h-3.5 w-3.5 text-sky-400" />
+          <div className="glass-well rounded-2xl p-3.5 space-y-3">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-white">
+              <DatabaseBackup className="h-3.5 w-3.5 text-white/80" />
               پشتیبان‌گیری
             </div>
             <div className="flex flex-wrap gap-2">
@@ -564,23 +562,23 @@ export const TelegramBackupModal: React.FC<TelegramBackupModalProps> = ({ isOpen
               </button>
             </div>
             {config?.lastBackupAt ? (
-              <p className="text-[11px] text-neutral-500">
+              <p className="text-[11px] text-white/55">
                 آخرین بک‌اپ تلگرام:{' '}
-                <span className="text-neutral-300">{new Date(config.lastBackupAt).toLocaleString('fa-IR')}</span>
+                <span className="text-white">{new Date(config.lastBackupAt).toLocaleString('fa-IR')}</span>
                 {config.lastBackupFileName ? ` — ${config.lastBackupFileName}` : ''}
               </p>
             ) : (
-              <p className="text-[11px] text-neutral-600">هنوز بک‌اپی در تلگرام ثبت نشده است.</p>
+              <p className="text-[11px] text-white/50">هنوز بک‌اپی در تلگرام ثبت نشده است.</p>
             )}
           </div>
 
           {/* 3) Restore */}
-          <div className="rounded-2xl border border-neutral-800 bg-neutral-950/70 p-3.5 space-y-3">
-            <div className="flex items-center gap-1.5 text-xs font-bold text-neutral-300">
+          <div className="glass-well rounded-2xl p-3.5 space-y-3">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-white">
               <ArchiveRestore className="h-3.5 w-3.5 text-rose-400" />
               بازیابی
             </div>
-            <p className="text-[10px] text-neutral-600">
+            <p className="text-[10px] text-white/55 leading-relaxed">
               بازیابی، دیتابیس فعلی را با محتوای بک‌اپ جایگزین می‌کند. قبل از آن یک نسخه خودکار
               (pre-restore) از وضعیت فعلی کنار فایل دیتابیس ذخیره می‌شود.
             </p>
@@ -613,7 +611,7 @@ export const TelegramBackupModal: React.FC<TelegramBackupModalProps> = ({ isOpen
             </div>
 
             {confirm === 'tg' && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-rose-400/40 bg-rose-500/10 p-3 text-xs">
                 <span className="text-rose-200">
                   آیا مطمئن هستید؟ دیتابیس فعلی با آخرین پشتیبان تلگرام جایگزین می‌شود.
                 </span>
@@ -626,7 +624,7 @@ export const TelegramBackupModal: React.FC<TelegramBackupModalProps> = ({ isOpen
                   </button>
                   <button
                     onClick={() => setConfirm(null)}
-                    className="rounded-lg border border-neutral-700 px-3 py-1.5 text-neutral-300 hover:bg-neutral-800 transition"
+                    className="rounded-lg border border-white/20 px-3 py-1.5 text-white/80 hover:bg-white/10 transition"
                   >
                     انصراف
                   </button>
@@ -635,7 +633,7 @@ export const TelegramBackupModal: React.FC<TelegramBackupModalProps> = ({ isOpen
             )}
 
             {confirm === 'file' && pendingFile && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-rose-400/40 bg-rose-500/10 p-3 text-xs">
                 <span className="text-rose-200 break-all">
                   آیا مطمئن هستید؟ «{pendingFile.name}» جایگزین دیتابیس فعلی می‌شود.
                 </span>
@@ -651,7 +649,7 @@ export const TelegramBackupModal: React.FC<TelegramBackupModalProps> = ({ isOpen
                       setConfirm(null);
                       setPendingFile(null);
                     }}
-                    className="rounded-lg border border-neutral-700 px-3 py-1.5 text-neutral-300 hover:bg-neutral-800 transition"
+                    className="rounded-lg border border-white/20 px-3 py-1.5 text-white/80 hover:bg-white/10 transition"
                   >
                     انصراف
                   </button>

@@ -29,8 +29,6 @@ export const LiveLogsViewer: React.FC = () => {
   const [autoScroll, setAutoScroll] = useState<boolean>(true);
   const [copied, setCopied] = useState<boolean>(false);
 
-  // The "all services" option was removed — always keep one real service
-  // selected (auto-selects the first one when the service list changes).
   useEffect(() => {
     if (allServices.length === 0) return;
     if (selectedService !== 'all' && allServices.some((s) => s.name === selectedService)) return;
@@ -40,7 +38,6 @@ export const LiveLogsViewer: React.FC = () => {
   const logsEndRef = useRef<HTMLDivElement>(null);
   const terminalContainerRef = useRef<HTMLDivElement>(null);
 
-  // Filter logs
   const filteredLogs = useMemo(() => {
     return logs.filter((log) => {
       if (selectedService !== 'all' && log.serviceName !== selectedService) {
@@ -59,14 +56,12 @@ export const LiveLogsViewer: React.FC = () => {
     });
   }, [logs, selectedService, selectedLevel, searchTerm]);
 
-  // Auto-scroll when new logs arrive
   useEffect(() => {
     if (autoScroll && logsEndRef.current) {
       logsEndRef.current.scrollIntoView({ behavior: 'smooth' });
     }
   }, [filteredLogs, autoScroll]);
 
-  // Copy logs to clipboard
   const handleCopyLogs = () => {
     const text = filteredLogs
       .map((l) => `[${l.timestamp}] [${l.level.toUpperCase()}] [${l.serviceName}] ${l.message}`)
@@ -76,7 +71,6 @@ export const LiveLogsViewer: React.FC = () => {
     setTimeout(() => setCopied(false), 2000);
   };
 
-  // Download logs as file
   const handleDownloadLogs = () => {
     const text = filteredLogs
       .map((l) => `[${l.timestamp}] [${l.level.toUpperCase()}] [${l.serviceName}] ${l.message}`)
@@ -90,7 +84,6 @@ export const LiveLogsViewer: React.FC = () => {
     URL.revokeObjectURL(url);
   };
 
-  // Simulator Triggers
   const triggerSimulatedError = () => {
     const targetService = allServices[0]?.name || 'api-gateway-v2';
     addLog({
@@ -112,27 +105,26 @@ export const LiveLogsViewer: React.FC = () => {
 
   return (
     <div className="space-y-4 pb-20 lg:pb-8 w-full max-w-full overflow-hidden">
-      
+
       {/* Header & Stream Control */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
         <div>
           <h1 className="text-base sm:text-xl font-black text-white flex items-center gap-2">
-            <Terminal className="h-5 w-5 sm:h-6 sm:w-6 text-emerald-400 shrink-0" />
+            <Terminal className="h-5 w-5 sm:h-6 sm:w-6 text-white shrink-0" />
             <span>کنسول لاگ زنده نودها</span>
           </h1>
-          <p className="text-xs text-neutral-400 mt-0.5">
+          <p className="text-xs text-white/55 mt-0.5">
             مشاهده جریانی و بی‌درنگ لاگ‌های کانتینرها و بیلدها
           </p>
         </div>
 
-        {/* Action buttons */}
         <div className="flex items-center gap-1.5 flex-wrap w-full sm:w-auto justify-start sm:justify-end">
           <button
             onClick={() => setIsStreamingLogs(!isStreamingLogs)}
-            className={`flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+            className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition border btn-press ${
               isStreamingLogs
-                ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30'
-                : 'bg-neutral-800 text-neutral-300 hover:bg-neutral-700'
+                ? 'bg-white text-black border-white'
+                : 'bg-white/[0.06] text-white/80 border-white/20 hover:bg-white/[0.12]'
             }`}
           >
             {isStreamingLogs ? (
@@ -150,7 +142,7 @@ export const LiveLogsViewer: React.FC = () => {
 
           <button
             onClick={handleCopyLogs}
-            className="flex items-center gap-1 rounded-xl border border-neutral-800 bg-neutral-900 px-2.5 py-1.5 text-xs font-medium text-neutral-300 hover:text-white transition"
+            className="flex items-center gap-1 rounded-xl border border-white/20 bg-white/[0.06] px-2.5 py-1.5 text-xs font-medium text-white/80 hover:text-white hover:border-white/40 transition btn-press"
           >
             {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
             کپی
@@ -158,7 +150,7 @@ export const LiveLogsViewer: React.FC = () => {
 
           <button
             onClick={handleDownloadLogs}
-            className="flex items-center gap-1 rounded-xl border border-neutral-800 bg-neutral-900 px-2.5 py-1.5 text-xs font-medium text-neutral-300 hover:text-white transition"
+            className="flex items-center gap-1 rounded-xl border border-white/20 bg-white/[0.06] px-2.5 py-1.5 text-xs font-medium text-white/80 hover:text-white hover:border-white/40 transition btn-press"
           >
             <Download className="h-3.5 w-3.5" />
             دانلود
@@ -166,7 +158,7 @@ export const LiveLogsViewer: React.FC = () => {
 
           <button
             onClick={clearLogs}
-            className="flex items-center gap-1 rounded-xl border border-neutral-800 bg-neutral-900 p-1.5 text-xs text-neutral-400 hover:text-rose-400 transition"
+            className="flex items-center gap-1 rounded-xl border border-white/20 bg-white/[0.06] p-1.5 text-xs text-white/70 hover:text-rose-400 hover:border-rose-400/40 transition btn-press"
             title="پاک‌سازی"
           >
             <Trash2 className="h-3.5 w-3.5" />
@@ -175,26 +167,23 @@ export const LiveLogsViewer: React.FC = () => {
       </div>
 
       {/* Filter Toolbar */}
-      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 rounded-2xl bg-neutral-900/70 p-2.5 border border-neutral-800 backdrop-blur-md max-w-full overflow-hidden">
-        
-        {/* Search */}
+      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 rounded-2xl glass-panel p-2.5 max-w-full overflow-hidden">
         <div className="relative flex-1 min-w-0">
-          <Search className="absolute right-3 top-2.5 h-4 w-4 text-neutral-400" />
+          <Search className="absolute right-3 top-2.5 h-4 w-4 text-white/45" />
           <input
             type="text"
             placeholder="فیلتر متن لاگ (مثلا: error, GET)..."
             value={searchTerm}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full rounded-xl border border-neutral-800 bg-neutral-950 pr-9 pl-3 py-1.5 font-mono text-xs text-white placeholder-neutral-500 focus:border-purple-500 focus:outline-none"
+            className="w-full rounded-xl glass-input pr-9 pl-3 py-1.5 font-mono text-xs"
           />
         </div>
 
         <div className="grid grid-cols-3 sm:flex sm:items-center gap-2">
-          {/* Service filter */}
           <select
             value={selectedService}
             onChange={(e) => setSelectedService(e.target.value)}
-            className="rounded-xl border border-neutral-800 bg-neutral-950 px-2 py-1.5 text-xs text-neutral-300 focus:border-purple-500 focus:outline-none cursor-pointer truncate"
+            className="rounded-xl glass-input px-2 py-1.5 text-xs cursor-pointer truncate"
           >
             {allServices.length === 0 && <option value="all">— سرویسی موجود نیست —</option>}
             {allServices.map((s) => (
@@ -204,11 +193,10 @@ export const LiveLogsViewer: React.FC = () => {
             ))}
           </select>
 
-          {/* Level filter */}
           <select
             value={selectedLevel}
             onChange={(e) => setSelectedLevel(e.target.value)}
-            className="rounded-xl border border-neutral-800 bg-neutral-950 px-2 py-1.5 text-xs text-neutral-300 focus:border-purple-500 focus:outline-none cursor-pointer truncate"
+            className="rounded-xl glass-input px-2 py-1.5 text-xs cursor-pointer truncate"
           >
             <option value="all">همه سطوح</option>
             <option value="info">Info</option>
@@ -216,32 +204,28 @@ export const LiveLogsViewer: React.FC = () => {
             <option value="error">Error</option>
           </select>
 
-          {/* Auto scroll checkbox */}
-          <label className="flex items-center justify-center gap-1.5 text-[11px] text-neutral-400 cursor-pointer select-none bg-neutral-950 px-2 py-1.5 rounded-xl border border-neutral-800">
+          <label className="flex items-center justify-center gap-1.5 text-[11px] text-white/75 cursor-pointer select-none glass-well px-2 py-1.5 rounded-xl">
             <input
               type="checkbox"
               checked={autoScroll}
               onChange={(e) => setAutoScroll(e.target.checked)}
-              className="rounded accent-purple-600 h-3.5 w-3.5"
+              className="rounded accent-white h-3.5 w-3.5"
             />
             <span>اسکرول</span>
           </label>
         </div>
-
       </div>
 
       {/* Terminal View */}
-      <div className="relative rounded-2xl border border-neutral-800 bg-neutral-950 p-3 sm:p-5 font-mono shadow-2xl overflow-hidden terminal-grid max-w-full">
-        
-        {/* Terminal Title Bar */}
-        <div className="flex items-center justify-between border-b border-neutral-800/80 pb-2.5 mb-2.5 text-xs text-neutral-400">
+      <div className="relative rounded-2xl glass-panel p-3 sm:p-5 font-mono overflow-hidden terminal-grid max-w-full">
+        <div className="flex items-center justify-between border-b border-white/15 pb-2.5 mb-2.5 text-xs text-white/60">
           <div className="flex items-center gap-2 min-w-0">
             <div className="flex items-center gap-1 shrink-0">
-              <span className="h-2.5 w-2.5 rounded-full bg-rose-500/80" />
-              <span className="h-2.5 w-2.5 rounded-full bg-amber-500/80" />
-              <span className="h-2.5 w-2.5 rounded-full bg-emerald-500/80" />
+              <span className="h-2.5 w-2.5 rounded-full border border-white/40 bg-white/10" />
+              <span className="h-2.5 w-2.5 rounded-full border border-white/40 bg-white/10" />
+              <span className="h-2.5 w-2.5 rounded-full border border-white/40 bg-white/10" />
             </div>
-            <span className="text-neutral-300 font-semibold truncate text-[11px] sm:text-xs">railway-nodes.log</span>
+            <span className="text-white font-semibold truncate text-[11px] sm:text-xs">railway-nodes.log</span>
             {isStreamingLogs && (
               <span className="hidden xs:flex items-center gap-1 text-[10px] text-emerald-400 shrink-0">
                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-ping" />
@@ -250,19 +234,18 @@ export const LiveLogsViewer: React.FC = () => {
             )}
           </div>
 
-          <div className="text-[10px] sm:text-[11px] text-neutral-500 shrink-0">
+          <div className="text-[10px] sm:text-[11px] text-white/55 tabular-nums shrink-0">
             {filteredLogs.length} لاگ
           </div>
         </div>
 
-        {/* Logs Output */}
         <div
           ref={terminalContainerRef}
           className="max-h-[450px] min-h-[300px] overflow-y-auto space-y-1 text-xs leading-relaxed max-w-full"
           dir="ltr"
         >
           {filteredLogs.length === 0 ? (
-            <div className="flex flex-col items-center justify-center py-16 text-center text-neutral-600">
+            <div className="flex flex-col items-center justify-center py-16 text-center text-white/45">
               <Terminal className="h-8 w-8 mb-2 opacity-50" />
               <span>هیچ لاگی با این مشخصات یافت نشد.</span>
             </div>
@@ -274,28 +257,28 @@ export const LiveLogsViewer: React.FC = () => {
               return (
                 <div
                   key={log.id}
-                  className={`group flex items-start gap-1.5 sm:gap-2.5 rounded px-1.5 py-0.5 transition hover:bg-neutral-900/60 max-w-full overflow-hidden break-all ${
+                  className={`group flex items-start gap-1.5 sm:gap-2.5 rounded-lg px-2 py-1 transition hover:bg-white/[0.06] max-w-full overflow-hidden break-all ${
                     isError
-                      ? 'bg-rose-950/20 text-rose-300 border-l-2 border-rose-500'
+                      ? 'bg-rose-500/10 text-rose-200 border border-rose-500/25'
                       : isWarn
-                      ? 'bg-amber-950/20 text-amber-300 border-l-2 border-amber-500'
-                      : 'text-neutral-300'
+                      ? 'bg-amber-500/10 text-amber-200 border border-amber-500/25'
+                      : 'text-white/80'
                   }`}
                 >
-                  <span className="text-neutral-500 shrink-0 select-none text-[10px]">
+                  <span className="text-white/40 shrink-0 select-none text-[10px] tabular-nums">
                     {log.timestamp}
                   </span>
 
                   <span
-                    className={`shrink-0 font-bold text-[10px] px-1 py-0.2 rounded truncate max-w-[90px] ${
+                    className={`shrink-0 font-bold text-[10px] truncate max-w-[90px] ${
                       isError
-                        ? 'bg-rose-500/20 text-rose-400'
+                        ? 'text-rose-400'
                         : isWarn
-                        ? 'bg-amber-500/20 text-amber-400'
-                        : 'bg-purple-500/20 text-purple-300'
+                        ? 'text-amber-300'
+                        : 'text-white'
                     }`}
                   >
-                    {log.serviceName}
+                    [{log.serviceName}]
                   </span>
 
                   <span className="break-all whitespace-pre-wrap">{log.message}</span>
@@ -307,27 +290,26 @@ export const LiveLogsViewer: React.FC = () => {
         </div>
 
         {/* Quick Simulation Bar */}
-        <div className="mt-3 pt-2.5 border-t border-neutral-800/80 flex items-center justify-between text-xs flex-wrap gap-2">
-          <span className="text-neutral-400 flex items-center gap-1 text-[11px]">
-            <Sparkles className="h-3.5 w-3.5 text-purple-400 shrink-0" />
+        <div className="mt-3 pt-2.5 border-t border-white/15 flex items-center justify-between text-xs flex-wrap gap-2">
+          <span className="text-white/55 flex items-center gap-1.5 text-[11px]">
+            <Sparkles className="h-3.5 w-3.5 text-white shrink-0" />
             تست و شبیه‌سازی:
           </span>
           <div className="flex items-center gap-1.5">
             <button
               onClick={triggerSimulatedWarning}
-              className="rounded-lg bg-amber-500/10 text-amber-400 border border-amber-500/30 px-2 py-1 text-[10px] hover:bg-amber-500/20"
+              className="rounded-lg bg-white/[0.06] text-amber-300 border border-white/20 px-2.5 py-1 text-[10px] hover:bg-white/[0.12] transition"
             >
               Warn
             </button>
             <button
               onClick={triggerSimulatedError}
-              className="rounded-lg bg-rose-500/10 text-rose-400 border border-rose-500/30 px-2 py-1 text-[10px] hover:bg-rose-500/20 font-semibold"
+              className="rounded-lg bg-white/[0.06] text-rose-300 border border-white/20 px-2.5 py-1 text-[10px] hover:bg-white/[0.12] font-semibold transition"
             >
               Error & Alert
             </button>
           </div>
         </div>
-
       </div>
 
     </div>

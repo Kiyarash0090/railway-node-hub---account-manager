@@ -20,8 +20,8 @@ export const MobileTabBar: React.FC = () => {
   ];
 
   return (
-    <div data-no-swipe className="fixed bottom-3.5 left-3 right-3 sm:left-6 sm:right-6 sm:max-w-md sm:mx-auto z-50 lg:hidden">
-      <div className="rounded-2xl sm:rounded-3xl border border-white/10 bg-neutral-900/60 p-1.5 shadow-[0_8px_32px_0_rgba(0,0,0,0.55)] backdrop-blur-2xl backdrop-saturate-150 ring-1 ring-white/5">
+    <div data-no-swipe className="fixed bottom-3 left-3 right-3 sm:left-6 sm:right-6 sm:max-w-md sm:mx-auto z-50 lg:hidden">
+      <div className="rounded-2xl sm:rounded-3xl border border-white/22 bg-black/55 p-1.5 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.22),0_16px_42px_rgba(0,0,0,0.88)] backdrop-blur-2xl backdrop-saturate-150">
         <div className="grid grid-cols-4 items-center gap-1 text-center">
           {tabs.map((tab) => {
             const Icon = tab.icon;
@@ -29,21 +29,22 @@ export const MobileTabBar: React.FC = () => {
             return (
               <button
                 key={tab.id}
+                type="button"
                 onClick={() => setActiveTab(tab.id)}
                 className={`relative flex flex-col items-center justify-center py-1.5 px-1 rounded-xl sm:rounded-2xl transition-all duration-200 btn-press ${
                   isActive
-                    ? 'bg-purple-500/20 text-purple-200 font-semibold shadow-sm ring-1 ring-purple-400/30'
-                    : 'text-neutral-400 hover:text-neutral-200 hover:bg-white/5'
+                    ? 'bg-white text-black font-bold shadow-[0_2px_16px_rgba(255,255,255,0.25)]'
+                    : 'text-white/65 hover:text-white hover:bg-white/[0.08]'
                 }`}
               >
-                <Icon className={`h-4 w-4 sm:h-5 sm:w-5 transition-transform duration-200 ${isActive ? 'scale-110 text-purple-300 drop-shadow-[0_0_8px_rgba(192,132,252,0.4)]' : 'group-hover:scale-105'}`} />
-                <span className={`text-[10px] sm:text-[11px] mt-0.5 leading-tight tracking-tight transition-all duration-200 ${isActive ? 'font-bold text-white' : ''}`}>
+                <Icon className={`h-4 w-4 sm:h-5 sm:w-5 transition-transform duration-200 ${isActive ? 'scale-105 text-black' : ''}`} />
+                <span className={`text-[10px] sm:text-[11px] mt-0.5 leading-tight tracking-tight transition-all duration-200 whitespace-nowrap ${isActive ? 'font-bold text-black' : ''}`}>
                   {tab.label}
                 </span>
                 {tab.badge && (
                   <span className="absolute top-1 right-2 flex h-2 w-2">
                     <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-rose-400 opacity-75" />
-                    <span className="relative inline-flex h-2 w-2 rounded-full bg-rose-500 ring-2 ring-neutral-900" />
+                    <span className="relative inline-flex h-2 w-2 rounded-full bg-rose-500 ring-2 ring-black" />
                   </span>
                 )}
               </button>

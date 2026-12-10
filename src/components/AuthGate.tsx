@@ -5,10 +5,10 @@ import { getAuthStatus, loginAuth, setupAuth } from '../services/authApi';
 type AuthPhase = 'loading' | 'setup' | 'login' | 'ready';
 
 const inputClass =
-  'w-full rounded-xl border border-neutral-700 bg-neutral-950 px-3 py-2.5 text-sm text-neutral-100 placeholder:text-neutral-500 focus:border-purple-500 focus:outline-none focus:ring-1 focus:ring-purple-500/50';
+  'glass-input w-full rounded-xl px-3 py-2.5 text-sm placeholder:text-white/40';
 
 const buttonClass =
-  'w-full rounded-xl bg-purple-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-purple-500 disabled:opacity-50 transition';
+  'w-full rounded-xl bg-white px-4 py-2.5 text-sm font-bold text-black shadow-[0_0_24px_rgba(255,255,255,0.18)] hover:bg-white/90 disabled:opacity-50 transition cursor-pointer btn-press';
 
 export const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [phase, setPhase] = useState<AuthPhase>('loading');
@@ -89,10 +89,10 @@ export const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
   if (phase === 'loading') {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-neutral-950 text-neutral-100">
+      <div className="glass-canvas flex min-h-screen items-center justify-center text-white">
         <div className="flex flex-col items-center gap-3">
-          <div className="h-10 w-10 animate-spin rounded-full border-2 border-purple-500 border-t-transparent" />
-          <span className="text-sm text-neutral-400">در حال بررسی احراز هویت…</span>
+          <div className="h-10 w-10 animate-spin rounded-full border-2 border-white border-t-transparent" />
+          <span className="text-sm text-white/65">در حال بررسی احراز هویت…</span>
         </div>
       </div>
     );
@@ -105,17 +105,17 @@ export const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const isSetup = phase === 'setup';
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-neutral-950 p-4 text-neutral-100 antialiased selection:bg-purple-500/30 selection:text-purple-200">
-      <div className="w-[94vw] max-w-md rounded-3xl border border-neutral-800 bg-neutral-900 p-6 shadow-2xl sm:p-8">
+    <div className="glass-canvas flex min-h-screen items-center justify-center p-4 text-white antialiased selection:bg-white/25 selection:text-white">
+      <div className="glass-modal w-[94vw] max-w-md rounded-3xl p-6 sm:p-8">
         <div className="mb-6 flex flex-col items-center gap-3 text-center">
-          <div className="relative flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-tr from-purple-600 via-indigo-600 to-violet-500 shadow-lg shadow-purple-500/25 ring-1 ring-purple-400/30">
+          <div className="relative flex h-14 w-14 items-center justify-center rounded-2xl border border-white/30 bg-white/10 text-white shadow-[0_0_24px_rgba(255,255,255,0.12)]">
             {isSetup ? <ShieldCheck className="h-7 w-7 text-white" /> : <Lock className="h-7 w-7 text-white" />}
           </div>
           <div>
-            <h1 className="text-lg font-bold text-neutral-50">
+            <h1 className="text-lg font-bold text-white">
               {isSetup ? 'ساخت حساب مدیریت' : 'ورود به Railway Hub'}
             </h1>
-            <p className="mt-1 text-xs text-neutral-400">
+            <p className="mt-1 text-xs text-white/60">
               {isSetup
                 ? 'تعیین نام کاربری و رمز عبور دائمی برای محافظت از اطلاعات'
                 : 'برای دسترسی به پنل مدیریت نودها و پروژه‌ها وارد شوید'}
@@ -125,9 +125,9 @@ export const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
         <form onSubmit={handleSubmit} className="flex flex-col gap-4" dir="rtl">
           <label className="flex flex-col gap-1.5">
-            <span className="text-xs font-medium text-neutral-300">نام کاربری</span>
+            <span className="text-xs font-medium text-white/80">نام کاربری</span>
             <div className="relative">
-              <User className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-500" />
+              <User className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-white/45" />
               <input
                 type="text"
                 value={username}
@@ -141,9 +141,9 @@ export const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) 
           </label>
 
           <label className="flex flex-col gap-1.5">
-            <span className="text-xs font-medium text-neutral-300">رمز عبور</span>
+            <span className="text-xs font-medium text-white/80">رمز عبور</span>
             <div className="relative">
-              <Lock className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-500" />
+              <Lock className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-white/45" />
               <input
                 type="password"
                 value={password}
@@ -158,9 +158,9 @@ export const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
           {isSetup && (
             <label className="flex flex-col gap-1.5">
-              <span className="text-xs font-medium text-neutral-300">تکرار رمز عبور</span>
+              <span className="text-xs font-medium text-white/80">تکرار رمز عبور</span>
               <div className="relative">
-                <Lock className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-500" />
+                <Lock className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-white/45" />
                 <input
                   type="password"
                   value={confirmPassword}
@@ -174,7 +174,7 @@ export const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) 
           )}
 
           {error && (
-            <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-400">
+            <div className="rounded-xl border border-rose-400/35 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
               {error}
             </div>
           )}
@@ -184,7 +184,7 @@ export const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) 
           </button>
         </form>
 
-        <p className="mt-6 text-center text-[11px] leading-5 text-neutral-500">
+        <p className="mt-6 text-center text-[11px] leading-5 text-white/45">
           دسترسی به این پنل توسط احراز هویت توکن رمزنگاری‌شده و کوکی امن محافظت می‌شود.
         </p>
       </div>
