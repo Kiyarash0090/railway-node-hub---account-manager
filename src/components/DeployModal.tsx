@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { motion } from 'motion/react';
 import {
   X,
   Zap,
@@ -942,7 +943,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
 
   return (
     <div
-      className="fixed inset-0 z-[2000] flex items-center justify-center p-3 sm:p-6 bg-black/75 backdrop-blur-lg modal-backdrop-anim"
+      className="fixed inset-0 z-[2000] flex items-center justify-center p-3 sm:p-6 bg-[#050811]/55 backdrop-blur-md modal-backdrop-anim"
       onClick={onClose}
     >
       <div
@@ -951,14 +952,14 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
       >
 
         {/* Pinned Modal Header */}
-        <div className="flex items-center justify-between px-4 sm:px-6 py-3.5 sm:py-4 bg-white/[0.03] border-b border-white/15 shrink-0">
+        <div className="flex items-center justify-between px-4 sm:px-6 py-3.5 sm:py-4 bg-white/[0.02] border-b border-white/[0.08] shrink-0">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-10 w-10 items-center justify-center rounded-2xl border border-white/30 bg-white/10 text-white shadow-[0_0_20px_rgba(255,255,255,0.12)] shrink-0">
+            <div className="flex h-10 w-10 items-center justify-center rounded-2xl border border-sky-400/25 bg-sky-500/10 text-sky-400 shrink-0">
               <Zap className="h-5 w-5" />
             </div>
             <div>
-              <h2 className="text-sm sm:text-base font-black text-white">مرکز دپلوی و ساخت سرویس جدید در Railway</h2>
-              <p className="text-[11px] text-white/60">
+              <h2 className="text-sm sm:text-base font-black text-slate-100">مرکز دپلوی و ساخت سرویس جدید در Railway</h2>
+              <p className="text-[11px] text-slate-400">
                 پشتیبانی از ۶ روش رسمی دیپلوی مستقیم API ریلوی (گیت‌هاب، کامپوز، داکر رجستری و CLI)
               </p>
             </div>
@@ -966,7 +967,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
 
           <button
             onClick={onClose}
-            className="rounded-xl border border-white/15 bg-white/[0.04] p-1.5 text-white/65 hover:text-white hover:border-white/35 hover:bg-white/[0.1] transition shrink-0"
+            className="rounded-xl border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:border-white/25 hover:bg-white/[0.08] transition shrink-0"
           >
             <X className="h-4 w-4" />
           </button>
@@ -976,31 +977,31 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
         <div className="p-4 sm:p-6 overflow-y-auto space-y-4 flex-1 custom-scrollbar">
           {/* Success Screen */}
         {deploySuccess ? (
-          <div className="py-12 text-center space-y-3">
-            <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full border border-emerald-400/40 bg-emerald-500/15 text-emerald-400">
-              <CheckCircle2 className="h-8 w-8 animate-bounce" />
+          <div className="py-12 text-center space-y-3 item-enter">
+            <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full border border-emerald-400/35 bg-emerald-500/10 text-emerald-400">
+              <CheckCircle2 className="h-8 w-8" />
             </div>
-            <h3 className="text-base sm:text-xl font-black text-white">دیپلوی سرویس با موفقیت انجام شد!</h3>
+            <h3 className="text-base sm:text-xl font-black text-slate-100">دیپلوی سرویس با موفقیت انجام شد!</h3>
             {deployedDomain ? (
               <div className="mx-auto max-w-md space-y-1.5">
-                <p className="text-xs text-white/60">دامنه سرویس شما:</p>
+                <p className="text-xs text-slate-400">دامنه سرویس شما:</p>
                 <button
                   type="button"
                   onClick={() => navigator.clipboard.writeText(`https://${deployedDomain}`)}
-                  className="inline-flex items-center gap-2 rounded-xl border border-emerald-400/40 bg-emerald-500/10 px-3 py-2 font-mono text-xs text-emerald-300 hover:bg-emerald-500/20 transition"
+                  className="inline-flex items-center gap-2 rounded-xl border border-emerald-400/35 bg-emerald-500/10 px-3 py-2 font-mono text-xs text-emerald-300 hover:bg-emerald-500/20 transition btn-press"
                   title="کپی آدرس"
                 >
                   <span dir="ltr">{deployedDomain}</span>
                   <Copy className="h-3.5 w-3.5" />
                 </button>
-                <p className="text-[11px] text-white/55">
-                  برای تست: <span className="font-mono" dir="ltr">GET / → 200</span> و{' '}
-                  <span className="font-mono" dir="ltr">GET /api/health</span> (اگر اپ سلامتی داشته باشد).
+                <p className="text-[11px] text-slate-400">
+                  برای تست: <span className="font-mono text-slate-200" dir="ltr">GET / → 200</span> و{' '}
+                  <span className="font-mono text-slate-200" dir="ltr">GET /api/health</span> (اگر اپ سلامتی داشته باشد).
                   پاسخ 502 یعنی پورت دامنه با پورت واقعی اپ هم‌خوان نیست.
                 </p>
               </div>
             ) : (
-              <p className="text-xs text-white/60 max-w-md mx-auto">
+              <p className="text-xs text-slate-400 max-w-md mx-auto">
                 وضعیت نهایی دیپلوی مشخص نشد یا دامنه ساخته نشد. در تب نودها وضعیت سرویس را بررسی کنید.
               </p>
             )}
@@ -1011,7 +1012,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
             {/* Account Selector */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-semibold text-white/80 mb-1">
+                <label className="block text-xs font-semibold text-slate-300 mb-1">
                   اکانت مقصد Railway <span className="text-rose-400">*</span>
                 </label>
                 <select
@@ -1031,7 +1032,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
 
               {/* Project Selector — deploy into ANY project of the account */}
               <div>
-                <label className="block text-xs font-semibold text-white/80 mb-1">
+                <label className="block text-xs font-semibold text-slate-300 mb-1">
                   پروژه مقصد روی ریلوی
                 </label>
                 <select
@@ -1055,106 +1056,61 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
 
             {/* Deployment Method Tabs */}
             <div>
-              <label className="block text-xs font-semibold text-white/80 mb-1.5">
+              <label className="block text-xs font-semibold text-slate-300 mb-1.5">
                 روش دیپلوی سرویس
               </label>
               <div className="glass-well grid grid-cols-2 sm:grid-cols-3 gap-1.5 rounded-2xl p-1.5">
-                <button
-                  type="button"
-                  onClick={() => setActiveTabMethod('github')}
-                  className={`flex items-center justify-center gap-1.5 rounded-xl py-2 px-2 text-[11px] font-medium transition ${
-                    activeDeployTab === 'github'
-                      ? 'bg-white text-black font-bold shadow-[0_0_16px_rgba(255,255,255,0.2)]'
-                      : 'text-white/65 hover:text-white hover:bg-white/[0.06]'
-                  }`}
-                >
-                  <FolderGit2 className="h-3.5 w-3.5" />
-                  <span>GitHub Repo</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setActiveTabMethod('registry')}
-                  className={`flex items-center justify-center gap-1.5 rounded-xl py-2 px-2 text-[11px] font-medium transition ${
-                    activeDeployTab === 'registry'
-                      ? 'bg-white text-black font-bold shadow-[0_0_16px_rgba(255,255,255,0.2)]'
-                      : 'text-white/65 hover:text-white hover:bg-white/[0.06]'
-                  }`}
-                >
-                  <Container className="h-3.5 w-3.5" />
-                  <span>Docker Image</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setActiveTabMethod('docker-compose')}
-                  className={`flex items-center justify-center gap-1.5 rounded-xl py-2 px-2 text-[11px] font-medium transition ${
-                    activeDeployTab === 'docker-compose'
-                      ? 'bg-white text-black font-bold shadow-[0_0_16px_rgba(255,255,255,0.2)]'
-                      : 'text-white/65 hover:text-white hover:bg-white/[0.06]'
-                  }`}
-                >
-                  <FileCode2 className="h-3.5 w-3.5" />
-                  <span>Docker Compose</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setActiveTabMethod('cli')}
-                  className={`flex items-center justify-center gap-1.5 rounded-xl py-2 px-2 text-[11px] font-medium transition ${
-                    activeDeployTab === 'cli'
-                      ? 'bg-white text-black font-bold shadow-[0_0_16px_rgba(255,255,255,0.2)]'
-                      : 'text-white/65 hover:text-white hover:bg-white/[0.06]'
-                  }`}
-                >
-                  <Terminal className="h-3.5 w-3.5" />
-                  <span>CLI / Source</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setActiveTabMethod('webhook')}
-                  className={`flex items-center justify-center gap-1.5 rounded-xl py-2 px-2 text-[11px] font-medium transition ${
-                    activeDeployTab === 'webhook'
-                      ? 'bg-white text-black font-bold shadow-[0_0_16px_rgba(255,255,255,0.2)]'
-                      : 'text-white/65 hover:text-white hover:bg-white/[0.06]'
-                  }`}
-                >
-                  <Webhook className="h-3.5 w-3.5" />
-                  <span>Webhook / CI</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setActiveTabMethod('agent')}
-                  className={`flex items-center justify-center gap-1.5 rounded-xl py-2 px-2 text-[11px] font-medium transition ${
-                    activeDeployTab === 'agent'
-                      ? 'bg-white text-black font-bold shadow-[0_0_16px_rgba(255,255,255,0.2)]'
-                      : 'text-white/65 hover:text-white hover:bg-white/[0.06]'
-                  }`}
-                >
-                  <Bot className="h-3.5 w-3.5" />
-                  <span>Cloud Agent Auto-Deploy</span>
-                </button>
+                {[
+                  { id: 'github' as const, label: 'GitHub Repo', Icon: FolderGit2 },
+                  { id: 'registry' as const, label: 'Docker Image', Icon: Container },
+                  { id: 'docker-compose' as const, label: 'Docker Compose', Icon: FileCode2 },
+                  { id: 'cli' as const, label: 'CLI / Source', Icon: Terminal },
+                  { id: 'webhook' as const, label: 'Webhook / CI', Icon: Webhook },
+                  { id: 'agent' as const, label: 'Cloud Agent Auto-Deploy', Icon: Bot },
+                ].map(({ id, label, Icon }) => {
+                  const isActive = activeDeployTab === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setActiveTabMethod(id)}
+                      className={`relative flex items-center justify-center gap-1.5 rounded-xl py-2 px-2 text-[11px] transition ${
+                        isActive
+                          ? 'text-slate-950 font-bold'
+                          : 'text-slate-400 hover:text-slate-100 hover:bg-white/[0.04] font-medium'
+                      }`}
+                    >
+                      {isActive && (
+                        <motion.span
+                          layoutId="deploy-method-pill"
+                          transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                          className="absolute inset-0 rounded-xl bg-slate-100"
+                        />
+                      )}
+                      <Icon className="relative z-10 h-3.5 w-3.5 shrink-0" />
+                      <span className="relative z-10 truncate">{label}</span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
             {/* TAB CONTENT 1: GitHub Repo */}
             {activeDeployTab === 'github' && (
-              <div className="glass-well space-y-3 rounded-2xl p-3.5">
-                <div className="text-xs font-bold text-white flex items-center gap-1.5">
-                  <FolderGit2 className="h-4 w-4 text-white/80" />
+              <div className="glass-well space-y-3 rounded-2xl p-3.5 item-enter">
+                <div className="text-xs font-bold text-slate-100 flex items-center gap-1.5">
+                  <FolderGit2 className="h-4 w-4 text-sky-400" />
                   <span>دیپلوی از ریپوزیتوری گیت‌هاب (githubRepoDeploy)</span>
                 </div>
-                <p className="text-[11px] text-white/60 leading-relaxed">
+                <p className="text-[11px] text-slate-400 leading-relaxed">
                   می‌توانید کامل‌ترین آدرس ریپو را جای‌گذاری کنید؛ آدرس‌هایی مثل
-                  <span className="font-mono text-white"> https://github.com/owner/repo.git</span> به‌صورت خودکار
-                  به فرمت <span className="font-mono text-white">owner/repo</span> تبدیل می‌شوند. ریپوهای عمومی هم پشتیبانی می‌شوند.
+                  <span className="font-mono text-sky-300"> https://github.com/owner/repo.git</span> به‌صورت خودکار
+                  به فرمت <span className="font-mono text-slate-200">owner/repo</span> تبدیل می‌شوند. ریپوهای عمومی هم پشتیبانی می‌شوند.
                 </p>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-[11px] font-medium text-white/75 mb-1">
+                    <label className="block text-[11px] font-medium text-slate-300 mb-1">
                       آدرس یا نام ریپو (GitHub Repo)
                     </label>
                     <input
@@ -1168,7 +1124,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-medium text-white/75 mb-1">
+                    <label className="block text-[11px] font-medium text-slate-300 mb-1">
                       شاخه (Branch) — خالی = شاخه پیش‌فرض ریپو
                     </label>
                     <input
@@ -1188,15 +1144,15 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
 
             {/* TAB CONTENT 2: Docker Registry Image */}
             {activeDeployTab === 'registry' && (
-              <div className="glass-well space-y-3 rounded-2xl p-3.5">
-                <div className="text-xs font-bold text-white flex items-center gap-1.5">
-                  <Container className="h-4 w-4 text-white/80" />
+              <div className="glass-well space-y-3 rounded-2xl p-3.5 item-enter">
+                <div className="text-xs font-bold text-slate-100 flex items-center gap-1.5">
+                  <Container className="h-4 w-4 text-sky-400" />
                   <span>دیپلوی مستقیم ایمیج داکر (registryCredentials / source)</span>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div className="sm:col-span-2">
-                    <label className="block text-[11px] font-medium text-white/75 mb-1">
+                    <label className="block text-[11px] font-medium text-slate-300 mb-1">
                       نام ایمیج (Image Repository Name)
                     </label>
                     <input
@@ -1210,7 +1166,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-medium text-white/75 mb-1">
+                    <label className="block text-[11px] font-medium text-slate-300 mb-1">
                       پورت listening کانتینر
                     </label>
                     <input
@@ -1226,14 +1182,14 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
 
             {/* TAB CONTENT 3: Docker Compose Import */}
             {activeDeployTab === 'docker-compose' && (
-              <div className="glass-well space-y-3 rounded-2xl p-3.5">
-                <div className="text-xs font-bold text-white flex items-center gap-1.5">
-                  <FileCode2 className="h-4 w-4 text-white/80" />
+              <div className="glass-well space-y-3 rounded-2xl p-3.5 item-enter">
+                <div className="text-xs font-bold text-slate-100 flex items-center gap-1.5">
+                  <FileCode2 className="h-4 w-4 text-sky-400" />
                   <span>وارد کردن فایل Docker Compose (dockerComposeImport)</span>
                 </div>
 
                 <div>
-                  <label className="block text-[11px] font-medium text-white/75 mb-1">
+                  <label className="block text-[11px] font-medium text-slate-300 mb-1">
                     محتوای فایل docker-compose.yml
                   </label>
                   <textarea
@@ -1249,17 +1205,17 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
 
             {/* TAB CONTENT 4: CLI / Source Upload */}
             {activeDeployTab === 'cli' && (
-              <div className="glass-well space-y-3 rounded-2xl p-3.5">
-                <div className="text-xs font-bold text-white flex items-center gap-1.5">
-                  <FolderUp className="h-4 w-4 text-white/80" />
+              <div className="glass-well space-y-3 rounded-2xl p-3.5 item-enter">
+                <div className="text-xs font-bold text-slate-100 flex items-center gap-1.5">
+                  <FolderUp className="h-4 w-4 text-sky-400" />
                   <span>آپلود مستقیم سورس کد بدون ریپوی گیتهاب</span>
                 </div>
-                <p className="text-[11px] text-white/60 leading-relaxed">
+                <p className="text-[11px] text-slate-400 leading-relaxed">
                   سورس پروژه از دستگاه شما خوانده، در مرورگر به آرشیو gzip تبدیل می‌شود و مستقیم به ریلوی ارسال می‌شود؛
-                  ریلوی خودش بیلد و دیپلوی را انجام می‌دهد. مسیر <span className="font-mono text-white">node_modules</span> و{' '}
-                  <span className="font-mono text-white">.git</span> و فایل‌های داخل{' '}
-                  <span className="font-mono text-white">.gitignore</span> /{' '}
-                  <span className="font-mono text-white">.railwayignore</span> خودکار حذف می‌شوند.
+                  ریلوی خودش بیلد و دیپلوی را انجام می‌دهد. مسیر <span className="font-mono text-slate-200">node_modules</span> و{' '}
+                  <span className="font-mono text-slate-200">.git</span> و فایل‌های داخل{' '}
+                  <span className="font-mono text-slate-200">.gitignore</span> /{' '}
+                  <span className="font-mono text-slate-200">.railwayignore</span> خودکار حذف می‌شوند.
                 </p>
 
                 {/* Source mode switch */}
@@ -1267,26 +1223,40 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
                   <button
                     type="button"
                     onClick={() => setSourceMode('folder')}
-                    className={`flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-[11px] font-medium transition ${
+                    className={`relative flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-[11px] transition ${
                       sourceMode === 'folder'
-                        ? 'bg-white text-black font-bold'
-                        : 'text-white/65 hover:text-white'
+                        ? 'text-slate-950 font-bold'
+                        : 'text-slate-400 hover:text-white font-medium'
                     }`}
                   >
-                    <FolderUp className="h-3.5 w-3.5" />
-                    <span>انتخاب پوشه پروژه</span>
+                    {sourceMode === 'folder' && (
+                      <motion.span
+                        layoutId="deploy-source-pill"
+                        transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                        className="absolute inset-0 rounded-lg bg-slate-100"
+                      />
+                    )}
+                    <FolderUp className="relative z-10 h-3.5 w-3.5" />
+                    <span className="relative z-10">انتخاب پوشه پروژه</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setSourceMode('zip')}
-                    className={`flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-[11px] font-medium transition ${
+                    className={`relative flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-[11px] transition ${
                       sourceMode === 'zip'
-                        ? 'bg-white text-black font-bold'
-                        : 'text-white/65 hover:text-white'
+                        ? 'text-slate-950 font-bold'
+                        : 'text-slate-400 hover:text-white font-medium'
                     }`}
                   >
-                    <FileArchive className="h-3.5 w-3.5" />
-                    <span>آپلود فایل zip</span>
+                    {sourceMode === 'zip' && (
+                      <motion.span
+                        layoutId="deploy-source-pill"
+                        transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                        className="absolute inset-0 rounded-lg bg-slate-100"
+                      />
+                    )}
+                    <FileArchive className="relative z-10 h-3.5 w-3.5" />
+                    <span className="relative z-10">آپلود فایل zip</span>
                   </button>
                 </div>
 
@@ -1321,11 +1291,11 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
                   onClick={() =>
                     sourceMode === 'folder' ? folderInputRef.current?.click() : zipInputRef.current?.click()
                   }
-                  className="w-full flex items-center justify-center gap-2 rounded-xl border border-dashed border-white/25 bg-white/[0.03] px-3 py-4 text-xs font-medium text-white/80 hover:border-white/60 hover:bg-white/[0.07] hover:text-white transition disabled:opacity-50"
+                  className="w-full flex items-center justify-center gap-2 rounded-xl border border-dashed border-white/[0.18] bg-white/[0.02] px-3 py-4 text-xs font-medium text-slate-300 hover:border-sky-400/50 hover:bg-white/[0.05] hover:text-white transition disabled:opacity-50"
                 >
                   {isReadingSource ? (
                     <>
-                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <Loader2 className="h-4 w-4 animate-spin text-sky-400" />
                       <span>در حال خواندن فایل‌ها...</span>
                     </>
                   ) : sourceEntries ? (
@@ -1334,11 +1304,11 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
                       <span className="truncate" dir="ltr">
                         {sourceLabel || 'سورس انتخاب شد'}
                       </span>
-                      <span className="text-[10px] text-white/55">— تغییر انتخاب</span>
+                      <span className="text-[10px] text-slate-400">— تغییر انتخاب</span>
                     </>
                   ) : (
                     <>
-                      <FolderUp className="h-4 w-4 text-white/80" />
+                      <FolderUp className="h-4 w-4 text-sky-400" />
                       <span>{sourceMode === 'folder' ? 'انتخاب پوشه پروژه' : 'انتخاب فایل zip'}</span>
                     </>
                   )}
@@ -1347,17 +1317,17 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
                 {sourceEntries && (
                   <div className="grid grid-cols-3 gap-2 text-center">
                     <div className="glass-panel rounded-xl px-2 py-1.5">
-                      <div className="text-[10px] text-white/55">تعداد فایل</div>
-                      <div className="text-xs font-bold text-white tabular-nums">
+                      <div className="text-[10px] text-slate-400">تعداد فایل</div>
+                      <div className="text-xs font-bold text-slate-100 tabular-nums">
                         {sourceEntries.filter((e) => !e.directory).length.toLocaleString('fa-IR')}
                       </div>
                     </div>
                     <div className="glass-panel rounded-xl px-2 py-1.5">
-                      <div className="text-[10px] text-white/55">حجم سورس</div>
-                      <div className="text-xs font-bold text-white tabular-nums">{formatBytes(selectedSourceBytes)}</div>
+                      <div className="text-[10px] text-slate-400">حجم سورس</div>
+                      <div className="text-xs font-bold text-slate-100 tabular-nums">{formatBytes(selectedSourceBytes)}</div>
                     </div>
                     <div className="glass-panel rounded-xl px-2 py-1.5">
-                      <div className="text-[10px] text-white/55">فشرده‌سازی</div>
+                      <div className="text-[10px] text-slate-400">فشرده‌سازی</div>
                       <div className="text-xs font-bold text-emerald-400">gzip</div>
                     </div>
                   </div>
@@ -1381,8 +1351,6 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
                         onClick={() => {
                           const next = !envFromFileEnabled;
                           setEnvFromFileEnabled(next);
-                          // Both directions keep the editor honest: apply the
-                          // file's values, or take them back out again.
                           if (next) {
                             mergeDetectedEnv(detectedEnv.vars);
                           } else {
@@ -1401,7 +1369,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
                         className={`rounded-md px-2 py-0.5 text-[10px] font-semibold border transition ${
                           envFromFileEnabled
                             ? 'border-emerald-400/40 bg-emerald-500/20 text-emerald-200'
-                            : 'border-white/20 bg-white/[0.06] text-white/65'
+                            : 'border-white/[0.12] bg-white/[0.04] text-slate-400'
                         }`}
                       >
                         {envFromFileEnabled ? 'اعمال می‌شود' : 'اعمال نشود'}
@@ -1412,14 +1380,14 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
                         <span
                           key={key}
                           title={`${key}=${value}`}
-                          className="rounded-md bg-black/50 border border-white/15 px-1.5 py-0.5 font-mono text-[9px] text-emerald-300"
+                          className="rounded-md bg-black/50 border border-white/[0.08] px-1.5 py-0.5 font-mono text-[9px] text-emerald-300"
                           dir="ltr"
                         >
                           {key}
                         </span>
                       ))}
                       {Object.keys(detectedEnv.vars).length > 12 && (
-                        <span className="text-[9px] text-white/55">
+                        <span className="text-[9px] text-slate-400">
                           +{(Object.keys(detectedEnv.vars).length - 12).toLocaleString('fa-IR')} دیگر
                         </span>
                       )}
@@ -1449,16 +1417,15 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
 
                 {/* Dockerfile Configuration Display */}
                 {dockerfileConfig && (
-                  <div className="rounded-xl border border-white/25 bg-white/[0.05] p-2.5 space-y-1.5">
+                  <div className="rounded-xl border border-sky-400/25 bg-sky-500/[0.06] p-2.5 space-y-1.5">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="flex items-center gap-1.5 text-[11px] font-bold text-white">
-                        <FileCode2 className="h-3.5 w-3.5" />
+                      <span className="flex items-center gap-1.5 text-[11px] font-bold text-slate-100">
+                        <FileCode2 className="h-3.5 w-3.5 text-sky-400" />
                         <span>تنظیمات از Dockerfile استخراج شد</span>
                       </span>
                       <button
                         type="button"
                         onClick={() => {
-                          // Re-apply dockerfile config to form fields
                           if (dockerfileConfig.startCommand) setStartCommand(dockerfileConfig.startCommand);
                           if (dockerfileConfig.rootDirectory) setRootDirectory(dockerfileConfig.rootDirectory);
                           if (dockerfileConfig.healthcheckPath) setHealthcheckPath(dockerfileConfig.healthcheckPath);
@@ -1466,8 +1433,8 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
                         }}
                         className={`rounded-md px-2 py-0.5 text-[10px] font-semibold border transition ${
                           dockerfileApplied
-                            ? 'border-white bg-white text-black'
-                            : 'border-white/20 bg-white/[0.06] text-white/75'
+                            ? 'border-slate-100 bg-slate-100 text-slate-950'
+                            : 'border-white/[0.15] bg-white/[0.06] text-slate-200'
                         }`}
                       >
                         {dockerfileApplied ? 'اعمال شده' : 'اعمال کن'}
@@ -1475,33 +1442,33 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
                     </div>
                     <div className="grid grid-cols-2 gap-2 text-[10px]">
                       {dockerfileConfig.startCommand && (
-                        <div className="rounded-md bg-black/50 border border-white/15 p-1.5">
-                          <div className="text-white/55">دستور اجرا (Start Command)</div>
-                          <div className="font-mono text-white truncate" dir="ltr" title={dockerfileConfig.startCommand}>
+                        <div className="rounded-md bg-black/50 border border-white/[0.08] p-1.5">
+                          <div className="text-slate-400">دستور اجرا (Start Command)</div>
+                          <div className="font-mono text-slate-100 truncate" dir="ltr" title={dockerfileConfig.startCommand}>
                             {dockerfileConfig.startCommand}
                           </div>
                         </div>
                       )}
                       {dockerfileConfig.rootDirectory && (
-                        <div className="rounded-md bg-black/50 border border-white/15 p-1.5">
-                          <div className="text-white/55">Root Directory</div>
-                          <div className="font-mono text-white truncate" dir="ltr" title={dockerfileConfig.rootDirectory}>
+                        <div className="rounded-md bg-black/50 border border-white/[0.08] p-1.5">
+                          <div className="text-slate-400">Root Directory</div>
+                          <div className="font-mono text-slate-100 truncate" dir="ltr" title={dockerfileConfig.rootDirectory}>
                             {dockerfileConfig.rootDirectory}
                           </div>
                         </div>
                       )}
                       {dockerfileConfig.healthcheckPath && (
-                        <div className="rounded-md bg-black/50 border border-white/15 p-1.5">
-                          <div className="text-white/55">Healthcheck Path</div>
-                          <div className="font-mono text-white truncate" dir="ltr" title={dockerfileConfig.healthcheckPath}>
+                        <div className="rounded-md bg-black/50 border border-white/[0.08] p-1.5">
+                          <div className="text-slate-400">Healthcheck Path</div>
+                          <div className="font-mono text-slate-100 truncate" dir="ltr" title={dockerfileConfig.healthcheckPath}>
                             {dockerfileConfig.healthcheckPath}
                           </div>
                         </div>
                       )}
                       {dockerfileConfig.buildCommand && (
-                        <div className="rounded-md bg-black/50 border border-white/15 p-1.5">
-                          <div className="text-white/55">دستور بیلد (Build Command)</div>
-                          <div className="font-mono text-white truncate" dir="ltr" title={dockerfileConfig.buildCommand}>
+                        <div className="rounded-md bg-black/50 border border-white/[0.08] p-1.5">
+                          <div className="text-slate-400">دستور بیلد (Build Command)</div>
+                          <div className="font-mono text-slate-100 truncate" dir="ltr" title={dockerfileConfig.buildCommand}>
                             {dockerfileConfig.buildCommand}
                           </div>
                         </div>
@@ -1511,15 +1478,15 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
                 )}
 
                 <details className="glass-panel rounded-xl px-2.5 py-2">
-                  <summary className="cursor-pointer text-[10px] text-white/60 hover:text-white">
+                  <summary className="cursor-pointer text-[10px] text-slate-400 hover:text-white">
                     یا با CLI خودتان آپلود کنید (railway up)
                   </summary>
-                  <div className="mt-2 flex items-center justify-between rounded-lg bg-black/60 p-2 border border-white/15 font-mono text-[11px] text-white">
+                  <div className="mt-2 flex items-center justify-between rounded-lg bg-black/60 p-2 border border-white/[0.08] font-mono text-[11px] text-slate-100">
                     <code className="truncate">railway link -p {cliTargetProjectId} && railway up</code>
                     <button
                       type="button"
                       onClick={copyCliCommand}
-                      className="flex items-center gap-1 rounded-md border border-white/20 bg-white/10 px-2 py-1 text-[10px] text-white hover:bg-white/20 shrink-0"
+                      className="flex items-center gap-1 rounded-md border border-white/[0.15] bg-white/[0.08] px-2 py-1 text-[10px] text-slate-100 hover:bg-white/[0.16] shrink-0"
                     >
                       {copiedCli ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
                       <span>{copiedCli ? 'کپی شد' : 'کپی'}</span>
@@ -1531,12 +1498,12 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
 
             {/* TAB CONTENT 5: Webhook / CI Trigger */}
             {activeDeployTab === 'webhook' && (
-              <div className="glass-well space-y-3 rounded-2xl p-3.5">
-                <div className="text-xs font-bold text-white flex items-center gap-1.5">
-                  <Webhook className="h-4 w-4 text-white/80" />
+              <div className="glass-well space-y-3 rounded-2xl p-3.5 item-enter">
+                <div className="text-xs font-bold text-slate-100 flex items-center gap-1.5">
+                  <Webhook className="h-4 w-4 text-sky-400" />
                   <span>اتصال CI/CD خارجی (ساخت سرویس واقعی + تریگر)</span>
                 </div>
-                <p className="text-[11px] text-white/60 leading-relaxed">
+                <p className="text-[11px] text-slate-400 leading-relaxed">
                   با ثبت این فرم یک سرویس واقعی روی پروژه انتخاب‌شده ساخته می‌شود؛ سپس می‌توانید در داشبورد ریلوی برای آن
                   سرویس یک Webhook Trigger (deploymentTriggerCreate) متصل کنید تا با ارسال request از GitLab CI، Jenkins یا
                   GitHub Actions دپلوی خودکار تریگر شود.
@@ -1546,12 +1513,12 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
 
             {/* TAB CONTENT 6: Cloud Agent */}
             {activeDeployTab === 'agent' && (
-              <div className="glass-well space-y-3 rounded-2xl p-3.5">
-                <div className="text-xs font-bold text-white flex items-center gap-1.5">
-                  <Bot className="h-4 w-4 text-white/80" />
+              <div className="glass-well space-y-3 rounded-2xl p-3.5 item-enter">
+                <div className="text-xs font-bold text-slate-100 flex items-center gap-1.5">
+                  <Bot className="h-4 w-4 text-sky-400" />
                   <span>عامل هوشمند ابری (ساخت سرویس واقعی برای استقرار خودکار)</span>
                 </div>
-                <p className="text-[11px] text-white/60 leading-relaxed">
+                <p className="text-[11px] text-slate-400 leading-relaxed">
                   با ثبت این فرم یک سرویس واقعی روی پروژه انتخاب‌شده ساخته می‌شود تا عامل ابری ریلوی بتواند ساختار سورس کد
                   را آنالیز کرده، dependencies را تشخیص دهد و کانتینر اپتیمایز شده را روی همین سرویس دپلوی کند.
                 </p>
@@ -1561,7 +1528,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
             {/* Common Config: Name & Env Vars */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
               <div>
-                <label className="block text-xs font-semibold text-white/80 mb-1">
+                <label className="block text-xs font-semibold text-slate-300 mb-1">
                   نام سرویس در ریلوی
                 </label>
                 <input
@@ -1569,13 +1536,13 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
                   value={serviceName}
                   onChange={(e) => setServiceName(e.target.value)}
                   placeholder="my-app-node"
-                  className="glass-input w-full rounded-xl px-3 py-2 font-mono text-xs placeholder:text-white/40"
+                  className="glass-input w-full rounded-xl px-3 py-2 font-mono text-xs placeholder:text-slate-500"
                   required
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-white/80 mb-1">
+                <label className="block text-xs font-semibold text-slate-300 mb-1">
                   پورت برنامه (Port)
                 </label>
                 <input
@@ -1590,7 +1557,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
 
             {/* Environment Variables Editor */}
             <div>
-              <label className="block text-xs font-semibold text-white/80 mb-1">
+              <label className="block text-xs font-semibold text-slate-300 mb-1">
                 متغیرهای محیطی (Environment Variables - KEY=VALUE)
               </label>
               <textarea
@@ -1604,15 +1571,15 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
 
             {/* Build & Run Configuration (applied after source upload / service creation) */}
             <details className="glass-well rounded-xl p-3">
-              <summary className="flex items-center gap-2 cursor-pointer text-sm font-semibold text-white hover:text-white/85">
-                <FileCode2 className="h-4 w-4 text-white/80" />
+              <summary className="flex items-center gap-2 cursor-pointer text-sm font-semibold text-slate-100 hover:text-white">
+                <FileCode2 className="h-4 w-4 text-sky-400" />
                 <span>تنظیمات بیلد و اجرا (Build & Run Config)</span>
-                <span className="ml-auto text-[10px] text-white/55">اختیاری — برای سرویس‌های source-upload / CLI</span>
+                <span className="ml-auto text-[10px] text-slate-400">اختیاری — برای سرویس‌های source-upload / CLI</span>
               </summary>
               <div className="mt-3 space-y-3">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-white/75 font-medium mb-1">Builder</label>
+                    <label className="block text-slate-300 font-medium mb-1 text-xs">Builder</label>
                     <select
                       value={builder}
                       onChange={(e) => setBuilder(e.target.value)}
@@ -1626,7 +1593,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
                     </select>
                   </div>
                   <div>
-                    <label className="block text-white/75 font-medium mb-1">دستور بیلد (Build Command)</label>
+                    <label className="block text-slate-300 font-medium mb-1 text-xs">دستور بیلد (Build Command)</label>
                     <input
                       type="text"
                       value={buildCommand}
@@ -1639,7 +1606,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-white/75 font-medium mb-1">دستور اجرا (Start Command)</label>
+                    <label className="block text-slate-300 font-medium mb-1 text-xs">دستور اجرا (Start Command)</label>
                     <input
                       type="text"
                       value={startCommand}
@@ -1650,7 +1617,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
                   </div>
 
                   <div>
-                    <label className="block text-white/75 font-medium mb-1">Root Directory (Monorepo)</label>
+                    <label className="block text-slate-300 font-medium mb-1 text-xs">Root Directory (Monorepo)</label>
                     <input
                       type="text"
                       value={rootDirectory}
@@ -1663,7 +1630,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-white/75 font-medium mb-1">مسیر Healthcheck</label>
+                    <label className="block text-slate-300 font-medium mb-1 text-xs">مسیر Healthcheck</label>
                     <input
                       type="text"
                       value={healthcheckPath}
@@ -1677,8 +1644,8 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
             </details>
 
             {deployPhase && isDeploying && (
-              <div className="flex items-center gap-2 rounded-xl bg-white/[0.08] border border-white/25 p-3 text-xs text-white">
-                <RotateCw className="h-4 w-4 shrink-0 animate-spin" />
+              <div className="flex items-center gap-2 rounded-xl bg-sky-500/10 border border-sky-400/30 p-3 text-xs text-sky-200">
+                <RotateCw className="h-4 w-4 shrink-0 animate-spin text-sky-400" />
                 <span>{deployPhase}</span>
               </div>
             )}
@@ -1691,18 +1658,18 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
             )}
 
             {/* Action Buttons */}
-            <div className="flex items-center justify-end gap-2 pt-3 border-t border-white/15">
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-white/[0.08]">
               <button
                 type="button"
                 onClick={onClose}
-                className="rounded-xl border border-white/15 bg-white/[0.04] px-4 py-2 text-xs font-medium text-white/75 hover:border-white/35 hover:text-white transition"
+                className="rounded-xl border border-white/[0.12] bg-white/[0.03] px-4 py-2 text-xs font-medium text-slate-300 hover:border-white/25 hover:text-white transition"
               >
                 انصراف
               </button>
               <button
                 type="submit"
                 disabled={isDeploying || isReadingSource || (activeDeployTab === 'cli' && !sourceEntries)}
-                className="flex items-center gap-1.5 rounded-xl bg-white px-5 py-2 text-xs font-bold text-black hover:bg-white/90 transition shadow-[0_0_20px_rgba(255,255,255,0.2)] disabled:opacity-50 btn-press"
+                className="flex items-center gap-1.5 rounded-xl bg-slate-100 px-5 py-2 text-xs font-bold text-slate-950 hover:bg-white transition disabled:opacity-50 btn-press"
               >
                 {isDeploying ? (
                   <>

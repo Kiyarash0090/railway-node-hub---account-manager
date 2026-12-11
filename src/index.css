@@ -1,8 +1,19 @@
 @import "tailwindcss";
 
 @layer base {
+  :root {
+    --bg-canvas: #090b10;
+    --bg-surface: #10131c;
+    --bg-surface-elevated: #151926;
+    --bg-inset: #0b0d14;
+    --border-subtle: rgba(255, 255, 255, 0.08);
+    --border-strong: rgba(255, 255, 255, 0.16);
+    --accent-primary: #38bdf8;
+    --accent-glow: rgba(56, 189, 248, 0.14);
+  }
+
   *, ::before, ::after {
-    border-color: rgba(255, 255, 255, 0.14);
+    border-color: var(--border-subtle);
     box-sizing: border-box;
   }
 
@@ -12,13 +23,14 @@
     width: 100%;
     margin: 0;
     padding: 0;
-    background-color: #000000;
-    color: #ffffff;
+    background-color: var(--bg-canvas);
+    color: #f1f5f9;
   }
 
   body {
     font-family: 'Vazirmatn', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
-    letter-spacing: 0.005em;
+    letter-spacing: 0.004em;
+    -webkit-font-smoothing: antialiased;
   }
 
   code, pre, .font-mono {
@@ -27,78 +39,105 @@
   }
 
   select option {
-    background-color: #0a0a0a;
-    color: #ffffff;
+    background-color: #10131c;
+    color: #f1f5f9;
   }
 }
 
-/* Monochrome Obsidian Glassmorphism System */
+/* ==========================================================================
+   Obsidian Frosted Glass Design System
+   Prominent translucent frosted surfaces with specular rims & GPU-light motion
+   ========================================================================== */
+
 .glass-canvas {
-  background-color: #000000;
+  background-color: #07090f;
   background-image:
-    radial-gradient(ellipse 75% 55% at 50% -10%, rgba(255, 255, 255, 0.085), transparent 65%),
-    radial-gradient(ellipse 45% 40% at 85% 25%, rgba(255, 255, 255, 0.045), transparent 65%),
-    radial-gradient(ellipse 45% 45% at 15% 75%, rgba(255, 255, 255, 0.035), transparent 65%),
-    linear-gradient(to right, rgba(255, 255, 255, 0.025) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(255, 255, 255, 0.025) 1px, transparent 1px);
+    radial-gradient(ellipse 85% 52% at 50% -10%, rgba(56, 189, 248, 0.19), transparent 64%),
+    radial-gradient(ellipse 55% 42% at 88% 18%, rgba(14, 165, 233, 0.13), transparent 62%),
+    radial-gradient(ellipse 58% 45% at 12% 72%, rgba(99, 102, 241, 0.13), transparent 65%),
+    linear-gradient(to right, rgba(148, 163, 184, 0.04) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(148, 163, 184, 0.04) 1px, transparent 1px);
   background-size: 100% 100%, 100% 100%, 100% 100%, 48px 48px, 48px 48px;
   background-attachment: fixed;
 }
 
+.surface-bar {
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.11) 0%, rgba(18, 25, 42, 0.52) 45%, rgba(10, 14, 24, 0.46) 100%);
+  backdrop-filter: blur(22px) saturate(185%);
+  -webkit-backdrop-filter: blur(22px) saturate(185%);
+  border: 1px solid rgba(255, 255, 255, 0.19);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.28),
+    inset 0 -1px 0 0 rgba(56, 189, 248, 0.08),
+    0 16px 40px -12px rgba(0, 0, 0, 0.65);
+}
+
 .glass-panel {
-  background: linear-gradient(155deg, rgba(255, 255, 255, 0.065) 0%, rgba(255, 255, 255, 0.02) 100%);
-  backdrop-filter: blur(24px) saturate(150%);
-  -webkit-backdrop-filter: blur(24px) saturate(150%);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.14), 0 16px 40px -12px rgba(0, 0, 0, 0.85);
+  background: linear-gradient(142deg, rgba(255, 255, 255, 0.095) 0%, rgba(19, 27, 44, 0.42) 46%, rgba(10, 14, 24, 0.54) 100%);
+  backdrop-filter: blur(18px) saturate(175%);
+  -webkit-backdrop-filter: blur(18px) saturate(175%);
+  border: 1px solid rgba(255, 255, 255, 0.17);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.25),
+    inset 1px 0 0 0 rgba(255, 255, 255, 0.08),
+    0 12px 34px -10px rgba(0, 0, 0, 0.58);
 }
 
 .glass-panel-hover {
-  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.2s ease, background 0.2s ease, box-shadow 0.2s ease;
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.18s ease, background 0.18s ease, box-shadow 0.18s ease;
 }
 .glass-panel-hover:hover {
-  border-color: rgba(255, 255, 255, 0.32);
-  background: linear-gradient(155deg, rgba(255, 255, 255, 0.09) 0%, rgba(255, 255, 255, 0.03) 100%);
-  box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.22), 0 20px 44px -10px rgba(0, 0, 0, 0.9);
+  border-color: rgba(125, 211, 252, 0.34);
+  background: linear-gradient(142deg, rgba(255, 255, 255, 0.13) 0%, rgba(24, 35, 56, 0.48) 46%, rgba(12, 18, 30, 0.58) 100%);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.36),
+    inset 1px 0 0 0 rgba(255, 255, 255, 0.12),
+    0 14px 36px -10px rgba(56, 189, 248, 0.16),
+    0 12px 28px -10px rgba(0, 0, 0, 0.65);
 }
 
 .glass-well {
-  background: rgba(0, 0, 0, 0.52);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.055) 0%, rgba(7, 10, 18, 0.38) 100%);
   border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.14),
+    inset 0 2px 10px -4px rgba(0, 0, 0, 0.4);
 }
 
 .glass-modal {
-  background: linear-gradient(160deg, rgba(18, 18, 18, 0.86) 0%, rgba(5, 5, 5, 0.92) 100%);
-  backdrop-filter: blur(36px) saturate(160%);
-  -webkit-backdrop-filter: blur(36px) saturate(160%);
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.2), 0 30px 90px -15px rgba(0, 0, 0, 0.95);
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.12) 0%, rgba(24, 34, 56, 0.66) 28%, rgba(12, 17, 29, 0.76) 100%);
+  backdrop-filter: blur(26px) saturate(190%);
+  -webkit-backdrop-filter: blur(26px) saturate(190%);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.32),
+    inset 0 0 28px -14px rgba(56, 189, 248, 0.2),
+    0 28px 72px -12px rgba(0, 0, 0, 0.8);
 }
 
 .glass-input {
-  background: rgba(255, 255, 255, 0.04);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  color: #ffffff;
+  background: rgba(8, 12, 22, 0.42);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.12);
+  color: #f8fafc;
   transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
 }
 .glass-input::placeholder {
-  color: rgba(255, 255, 255, 0.4);
+  color: rgba(226, 232, 240, 0.4);
 }
 .glass-input:focus {
   outline: none;
-  border-color: rgba(255, 255, 255, 0.65);
-  background: rgba(255, 255, 255, 0.07);
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.25);
+  border-color: rgba(56, 189, 248, 0.65);
+  background: rgba(12, 18, 32, 0.62);
+  box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.18), 0 0 0 3px rgba(56, 189, 248, 0.18);
 }
 
-/* Custom sleek monochrome scrollbar */
+/* Custom sleek scrollbar */
 ::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
 }
 
 ::-webkit-scrollbar-track {
@@ -106,12 +145,12 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.14);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.4);
+  background: rgba(255, 255, 255, 0.28);
 }
 
 .no-scrollbar::-webkit-scrollbar {
@@ -122,33 +161,33 @@
   scrollbar-width: none;
 }
 
-/* Terminal fine white hairline grid */
+/* Terminal fine grid */
 .terminal-grid {
   background-size: 24px 24px;
   background-image:
-    linear-gradient(to right, rgba(255, 255, 255, 0.035) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+    linear-gradient(to right, rgba(255, 255, 255, 0.022) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.022) 1px, transparent 1px);
 }
 
 /* ==========================================================================
-   Smooth App-Wide Animation Framework (Fast, Fluid & Hardware-Accelerated)
+   Lightweight GPU-Only Motion Framework (transform & opacity only, <= 240ms)
    ========================================================================== */
 
 @keyframes pageFadeSlide {
   0% {
     opacity: 0;
-    transform: translateY(6px) scale(0.995);
+    transform: translate3d(0, 8px, 0);
   }
   100% {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translate3d(0, 0, 0);
   }
 }
 
 @keyframes pageSlideFromLeft {
   0% {
-    opacity: 0.2;
-    transform: translate3d(-22%, 0, 0);
+    opacity: 0.35;
+    transform: translate3d(-18px, 0, 0);
   }
   100% {
     opacity: 1;
@@ -158,8 +197,8 @@
 
 @keyframes pageSlideFromRight {
   0% {
-    opacity: 0.2;
-    transform: translate3d(22%, 0, 0);
+    opacity: 0.35;
+    transform: translate3d(18px, 0, 0);
   }
   100% {
     opacity: 1;
@@ -179,76 +218,40 @@
 @keyframes modalPopIn {
   0% {
     opacity: 0;
-    transform: scale(0.95) translateY(8px);
+    transform: scale(0.97) translate3d(0, 8px, 0);
   }
   100% {
     opacity: 1;
-    transform: scale(1) translateY(0);
+    transform: scale(1) translate3d(0, 0, 0);
   }
 }
 
 @keyframes dropdownSlideIn {
   0% {
     opacity: 0;
-    transform: translateY(-6px) scale(0.97);
+    transform: translate3d(0, -6px, 0) scale(0.98);
   }
   100% {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translate3d(0, 0, 0) scale(1);
   }
 }
 
 @keyframes toastSlideUp {
   0% {
     opacity: 0;
-    transform: translateY(16px) scale(0.96);
+    transform: translate3d(0, 12px, 0) scale(0.97);
   }
   100% {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translate3d(0, 0, 0) scale(1);
   }
 }
 
-@keyframes liveRadarPing {
-  0% {
-    transform: scale(0.9);
-    opacity: 0.9;
-  }
-  70% {
-    transform: scale(2.2);
-    opacity: 0;
-  }
-  100% {
-    transform: scale(2.2);
-    opacity: 0;
-  }
-}
-
-@keyframes gentleFloat {
-  0%, 100% {
-    transform: translateY(0);
-  }
-  50% {
-    transform: translateY(-3px);
-  }
-}
-
-.page-transition {
-  animation: pageFadeSlide 0.22s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.page-transition-from-left {
-  animation: pageSlideFromLeft 0.3s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.page-transition-from-right {
-  animation: pageSlideFromRight 0.3s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-@keyframes drawerSlideUp {
+@keyframes itemEnter {
   0% {
     opacity: 0;
-    transform: translate3d(0, 36px, 0);
+    transform: translate3d(0, 6px, 0);
   }
   100% {
     opacity: 1;
@@ -256,49 +259,56 @@
   }
 }
 
-.drawer-anim {
-  animation: drawerSlideUp 0.26s cubic-bezier(0.16, 1, 0.3, 1);
+.page-transition {
+  animation: pageFadeSlide 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform, opacity;
+}
+
+.page-transition-from-left {
+  animation: pageSlideFromLeft 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform, opacity;
+}
+
+.page-transition-from-right {
+  animation: pageSlideFromRight 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform, opacity;
+}
+
+.item-enter {
+  animation: itemEnter 0.22s cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
 .modal-backdrop-anim {
-  animation: modalBackdropFade 0.2s ease-out forwards;
+  animation: modalBackdropFade 0.16s ease-out forwards;
 }
 
 .modal-content-anim {
-  animation: modalPopIn 0.25s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: modalPopIn 0.2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
   will-change: transform, opacity;
 }
 
 .dropdown-anim {
-  animation: dropdownSlideIn 0.18s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: dropdownSlideIn 0.16s cubic-bezier(0.22, 1, 0.36, 1) forwards;
   will-change: transform, opacity;
 }
 
 .toast-anim {
-  animation: toastSlideUp 0.24s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: toastSlideUp 0.2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
   will-change: transform, opacity;
 }
 
 .card-hover {
-  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.2s ease, border-color 0.2s ease;
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.18s ease, box-shadow 0.18s ease;
 }
 .card-hover:hover {
-  transform: translateY(-2px);
+  transform: translate3d(0, -2px, 0);
 }
 
 .btn-press {
-  transition: transform 0.14s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.14s ease, background-color 0.14s ease, border-color 0.14s ease;
+  transition: transform 0.12s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.14s ease, background-color 0.14s ease, border-color 0.14s ease;
 }
 .btn-press:active {
-  transform: scale(0.96);
-}
-
-.radar-ping {
-  animation: liveRadarPing 2s cubic-bezier(0, 0, 0.2, 1) infinite;
-}
-
-.float-gentle {
-  animation: gentleFloat 3s ease-in-out infinite;
+  transform: scale(0.97);
 }
 
 /* Reduced motion preference respect */

@@ -1,4 +1,5 @@
 import React, { useState, useRef } from 'react';
+import { MotionConfig } from 'motion/react';
 import { HubProvider, useHub, useBackHandler, HubTab } from './context/HubContext';
 import { AuthGate } from './components/AuthGate';
 import { Header } from './components/Header';
@@ -59,34 +60,49 @@ const AppContent: React.FC = () => {
 
   return (
     <div
-      className="min-h-screen w-full max-w-full overflow-x-clip glass-canvas text-white antialiased selection:bg-white/25 selection:text-white touch-pan-y flex flex-col"
+      className="relative min-h-screen w-full max-w-full overflow-x-clip glass-canvas text-slate-100 antialiased selection:bg-sky-400/25 selection:text-white touch-pan-y flex flex-col"
       onTouchStart={onTouchStart}
       onTouchMove={onTouchMove}
       onTouchEnd={onTouchEnd}
       onTouchCancel={onTouchCancel}
     >
+      {/* Fixed ambient radial light blooms so frosted glass cards refract color & depth on scroll */}
+      <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden" aria-hidden="true">
+        <div
+          className="absolute -top-36 right-[6%] h-[480px] w-[480px] rounded-full"
+          style={{
+            background: 'radial-gradient(closest-side, rgba(56, 189, 248, 0.22), rgba(14, 165, 233, 0.06) 55%, transparent)',
+          }}
+        />
+        <div
+          className="absolute top-[28%] -left-28 h-[520px] w-[520px] rounded-full"
+          style={{
+            background: 'radial-gradient(closest-side, rgba(99, 102, 241, 0.18), rgba(56, 189, 248, 0.05) 58%, transparent)',
+          }}
+        />
+        <div
+          className="absolute -bottom-36 right-[22%] h-[460px] w-[540px] rounded-full"
+          style={{
+            background: 'radial-gradient(closest-side, rgba(14, 165, 233, 0.16), rgba(99, 102, 241, 0.04) 60%, transparent)',
+          }}
+        />
+      </div>
 
       {/* Top Navbar */}
-      <Header
-        onOpenAddAccount={handleOpenAddAccount}
-      />
+      <Header onOpenAddAccount={handleOpenAddAccount} />
 
       {/* Main Content Area with fluid swipe & slide transitions */}
       <main
         ref={mainRef}
-        className="mx-auto w-full max-w-7xl flex-1 px-2.5 py-5 sm:px-6 overflow-x-clip"
+        className="relative z-10 mx-auto w-full max-w-7xl flex-1 px-3 py-5 sm:px-6 sm:py-6 overflow-x-clip"
       >
         <div key={activeTab} className={pageTransitionClass}>
           {activeTab === 'dashboard' && (
-            <OverviewDashboard
-              onOpenAddAccount={handleOpenAddAccount}
-            />
+            <OverviewDashboard onOpenAddAccount={handleOpenAddAccount} />
           )}
 
           {activeTab === 'accounts' && (
-            <AccountsManager
-              onOpenDeploy={() => setIsDeployOpen(true)}
-            />
+            <AccountsManager onOpenDeploy={() => setIsDeployOpen(true)} />
           )}
 
           {activeTab === 'nodes' && (
@@ -97,48 +113,42 @@ const AppContent: React.FC = () => {
         </div>
       </main>
 
-      {/* Frosted Glass Footer */}
-      <footer className="mx-auto w-full max-w-7xl px-2.5 sm:px-6 pb-24 lg:pb-6 pt-2">
-        <div className="rounded-2xl border border-white/18 bg-black/50 backdrop-blur-2xl backdrop-saturate-150 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.18),0_12px_36px_rgba(0,0,0,0.75)] px-4 sm:px-6 py-3.5 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
+      {/* Clean Minimal Footer */}
+      <footer className="relative z-10 mx-auto w-full max-w-7xl px-3 sm:px-6 pb-24 lg:pb-8 pt-2">
+        <div className="border-t border-white/[0.08] pt-4 pb-2 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
           <div className="flex items-center gap-2.5 text-center sm:text-right">
-            <span dir="ltr" className="font-bold text-white tracking-tight whitespace-nowrap">
+            <span dir="ltr" className="font-bold text-slate-200 tracking-tight whitespace-nowrap">
               Railway Hub
             </span>
-            <span className="text-white/30" aria-hidden="true">·</span>
-            <span className="text-[11px] text-white/55">
+            <span className="text-slate-600" aria-hidden="true">·</span>
+            <span className="text-[11px] text-slate-400">
               مدیریت متمرکز نودها و اکانت‌ها
             </span>
           </div>
 
-          <nav aria-label="دسترسی سریع فوتر" className="flex flex-wrap items-center justify-center gap-4 text-[11px] font-medium text-white/60">
-            <button
-              type="button"
-              onClick={() => navigateFromFooter('dashboard')}
-              className={`hover:text-white transition-colors whitespace-nowrap ${activeTab === 'dashboard' ? 'text-white font-semibold' : ''}`}
-            >
-              داشبورد
-            </button>
-            <button
-              type="button"
-              onClick={() => navigateFromFooter('nodes')}
-              className={`hover:text-white transition-colors whitespace-nowrap ${activeTab === 'nodes' ? 'text-white font-semibold' : ''}`}
-            >
-              نودها و سرویس‌ها
-            </button>
-            <button
-              type="button"
-              onClick={() => navigateFromFooter('metrics')}
-              className={`hover:text-white transition-colors whitespace-nowrap ${activeTab === 'metrics' ? 'text-white font-semibold' : ''}`}
-            >
-              مصرف منابع
-            </button>
-            <button
-              type="button"
-              onClick={() => navigateFromFooter('accounts')}
-              className={`hover:text-white transition-colors whitespace-nowrap ${activeTab === 'accounts' ? 'text-white font-semibold' : ''}`}
-            >
-              اکانت‌ها
-            </button>
+          <nav
+            aria-label="دسترسی سریع فوتر"
+            className="flex flex-wrap items-center justify-center gap-5 text-[11px] font-medium text-slate-400"
+          >
+            {(
+              [
+                { id: 'dashboard', label: 'داشبورد' },
+                { id: 'nodes', label: 'نودها و سرویس‌ها' },
+                { id: 'metrics', label: 'مصرف منابع' },
+                { id: 'accounts', label: 'اکانت‌ها' },
+              ] as const
+            ).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => navigateFromFooter(item.id)}
+                className={`transition-colors duration-150 whitespace-nowrap hover:text-slate-100 focus:outline-none ${
+                  activeTab === item.id ? 'text-sky-400 font-semibold' : ''
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
           </nav>
         </div>
       </footer>
@@ -146,8 +156,8 @@ const AppContent: React.FC = () => {
       {/* Exit confirmation toast for Android/Mobile PWA at root history */}
       {showExitToast && (
         <div className="fixed bottom-24 inset-x-0 mx-auto w-fit z-[9999] pointer-events-none toast-anim px-4">
-          <div className="flex items-center gap-2 rounded-2xl glass-modal px-4 py-2.5 text-xs font-medium text-white">
-            <CornerDownLeft className="h-3.5 w-3.5 text-white rotate-180" />
+          <div className="flex items-center gap-2 rounded-xl glass-modal px-4 py-2.5 text-xs font-medium text-slate-100">
+            <CornerDownLeft className="h-3.5 w-3.5 text-sky-400 rotate-180" />
             <span>برای خروج از برنامه، دوباره دکمه بازگشت را بزنید</span>
           </div>
         </div>
@@ -158,18 +168,18 @@ const AppContent: React.FC = () => {
 
       {/* Modals */}
       <DeployModal isOpen={isDeployOpen} onClose={() => setIsDeployOpen(false)} />
-
     </div>
   );
 };
 
 export default function App() {
   return (
-    <AuthGate>
-      <HubProvider>
-        <AppContent />
-      </HubProvider>
-    </AuthGate>
+    <MotionConfig reducedMotion="user">
+      <AuthGate>
+        <HubProvider>
+          <AppContent />
+        </HubProvider>
+      </AuthGate>
+    </MotionConfig>
   );
 }
-

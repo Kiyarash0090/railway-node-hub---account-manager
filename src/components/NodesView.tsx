@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
+import { motion } from 'motion/react';
 import {
   Server,
   Plus,
@@ -112,7 +113,7 @@ function stepClock(ms: number): string {
 
 /** Tailwind text color for a raw Railway deployment status word. */
 function railStatusColor(srv: RailwayService): string {
-  if (srv.deploymentStopped) return 'text-white/45';
+  if (srv.deploymentStopped) return 'text-slate-500';
   switch (srv.deploymentStatus) {
     case 'SUCCESS':
       return 'text-emerald-400';
@@ -122,14 +123,14 @@ function railStatusColor(srv: RailwayService): string {
     case 'QUEUED':
     case 'WAITING':
     case 'NEEDS_APPROVAL':
-      return 'text-white';
+      return 'text-sky-400';
     case 'CRASHED':
     case 'FAILED':
       return 'text-rose-400';
     case 'SLEEPING':
-      return 'text-white/70';
+      return 'text-slate-400';
     default:
-      return 'text-white/45';
+      return 'text-slate-500';
   }
 }
 
@@ -141,18 +142,18 @@ interface NodesViewProps {
  *  `source: 'record'` means only `project.volumes` knew about it — no state. */
 function volumeStatusBadge(vol: any): { label: string; cls: string } {
   if (vol?.source !== 'instance') {
-    return { label: 'وضعیت نامشخص', cls: 'border-white/25 bg-white/[0.06] text-white/70' };
+    return { label: 'وضعیت نامشخص', cls: 'border-white/[0.14] bg-white/[0.05] text-slate-300' };
   }
   // Railway purges 48h after `deletedAt` is set — surface it before health.
   if (vol.isPendingDeletion) {
-    return { label: 'در صف حذف', cls: 'border-amber-400/40 bg-amber-500/15 text-amber-300' };
+    return { label: 'در صف حذف', cls: 'border-amber-400/35 bg-amber-500/10 text-amber-300' };
   }
   if (vol.state && vol.state !== 'READY') {
-    return { label: vol.state, cls: 'border-rose-400/40 bg-rose-500/15 text-rose-300' };
+    return { label: vol.state, cls: 'border-rose-400/35 bg-rose-500/10 text-rose-300' };
   }
   return vol.serviceId
-    ? { label: 'متصل', cls: 'border-emerald-400/40 bg-emerald-500/15 text-emerald-300' }
-    : { label: 'جدا شده', cls: 'border-white/30 bg-white/10 text-white' };
+    ? { label: 'متصل', cls: 'border-emerald-400/35 bg-emerald-500/10 text-emerald-300' }
+    : { label: 'جدا شده', cls: 'border-sky-400/30 bg-sky-500/10 text-sky-300' };
 }
 
 /** Tailwind color for a Railway `deploymentLogs.severity` value. */
@@ -160,8 +161,8 @@ function deployLogSeverityClass(severity?: string | null): string {
   const s = (severity || '').toUpperCase();
   if (s === 'ERROR' || s === 'CRITICAL' || s === 'FATAL') return 'text-rose-400';
   if (s === 'WARN' || s === 'WARNING') return 'text-amber-300';
-  if (s === 'DEBUG') return 'text-white/45';
-  return 'text-white/85';
+  if (s === 'DEBUG') return 'text-slate-500';
+  return 'text-slate-200';
 }
 
 /** Railway sends log timestamps as ISO strings or epoch numbers — render both. */
@@ -1192,11 +1193,11 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
       {/* Top Header & Actions */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
         <div>
-          <h1 className="text-base sm:text-xl font-black text-white flex items-center gap-2">
-            <Server className="h-5 w-5 sm:h-6 sm:w-6 text-white shrink-0" />
+          <h1 className="text-base sm:text-xl font-black text-slate-100 flex items-center gap-2">
+            <Server className="h-5 w-5 sm:h-6 sm:w-6 text-sky-400 shrink-0" />
             <span>مدیریت نودها، سرویس‌ها و پروژه‌ها</span>
           </h1>
-          <p className="text-xs text-white/55 mt-0.5">
+          <p className="text-xs text-slate-400 mt-0.5">
             ساخت پروژه جدید، تنظیمات بیلد، دامنه‌های اختصاصی، متغیرهای محیطی و دیسک پایدار Volume
           </p>
         </div>
@@ -1205,18 +1206,18 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
           <button
             onClick={() => syncAccountProjects(activeAccountId)}
             disabled={isSyncingProjects}
-            className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 rounded-xl border border-white/20 bg-white/[0.06] px-3 py-2 text-xs font-semibold text-white/85 hover:text-white hover:border-white/40 hover:bg-white/[0.12] transition disabled:opacity-50 btn-press"
+            className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 rounded-xl border border-white/[0.12] bg-white/[0.04] px-3 py-2 text-xs font-semibold text-slate-200 hover:text-white hover:border-white/25 hover:bg-white/[0.08] transition disabled:opacity-50 btn-press"
             title="فراخوانی تمام پروژه‌ها و سرویس‌های ساخته‌شده مستقیم در اکانت ریلیوی"
           >
-            <RotateCw className={`h-3.5 w-3.5 text-white ${isSyncingProjects ? 'animate-spin' : ''}`} />
+            <RotateCw className={`h-3.5 w-3.5 text-sky-400 ${isSyncingProjects ? 'animate-spin' : ''}`} />
             <span>همگام‌سازی پروژه‌ها از ریلیوی</span>
           </button>
 
           <button
             onClick={() => setIsNewProjectModalOpen(true)}
-            className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 rounded-xl bg-white px-3.5 py-2 text-xs font-bold text-black hover:bg-white/90 transition shadow-[0_0_20px_rgba(255,255,255,0.16)] btn-press"
+            className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 rounded-xl bg-slate-100 px-3.5 py-2 text-xs font-bold text-slate-950 hover:bg-white transition btn-press"
           >
-            <FolderGit2 className="h-4 w-4 text-black" />
+            <FolderGit2 className="h-4 w-4 text-slate-950" />
             <span>پروژه جدید</span>
           </button>
         </div>
@@ -1224,27 +1225,34 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
 
       {/* Projects Ribbon Bar */}
       <div className="flex items-center gap-2 overflow-x-auto pb-1 max-w-full no-scrollbar">
-        <span className="text-xs font-semibold text-white/55 shrink-0">پروژه‌ها:</span>
+        <span className="text-xs font-semibold text-slate-400 shrink-0">پروژه‌ها:</span>
         {allProjects.map((proj) => {
           const isSelected = selectedProjectId === proj.id;
           return (
             <button
               key={proj.id}
               onClick={() => setSelectedProjectId(proj.id)}
-              className={`rounded-xl px-3 py-1.5 text-xs font-medium shrink-0 transition flex items-center gap-1.5 border btn-press ${
+              className={`relative rounded-xl px-3 py-1.5 text-xs shrink-0 transition flex items-center gap-1.5 border btn-press ${
                 isSelected
-                  ? 'bg-white text-black border-white font-bold shadow-[0_0_18px_rgba(255,255,255,0.18)]'
-                  : 'bg-white/[0.05] border-white/20 text-white/80 hover:border-white/40 hover:text-white'
+                  ? 'border-transparent text-slate-950 font-bold'
+                  : 'bg-white/[0.03] border-white/[0.1] text-slate-300 hover:border-white/25 hover:text-white font-medium'
               }`}
             >
-              <span>{proj.name}</span>
-              <span className={`text-[10px] ${isSelected ? 'text-black/60' : 'text-white/45'}`}>
+              {isSelected && (
+                <motion.span
+                  layoutId="nodes-project-pill"
+                  transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                  className="absolute inset-0 rounded-xl bg-slate-100"
+                />
+              )}
+              <span className="relative z-10">{proj.name}</span>
+              <span className={`relative z-10 text-[10px] ${isSelected ? 'text-slate-600' : 'text-slate-500'}`}>
                 · ریلوی
               </span>
               {proj.volumes && proj.volumes.length > 0 && (
                 <span
-                  className={`flex items-center gap-0.5 text-[10px] font-mono tabular-nums ${
-                    isSelected ? 'text-black/80' : 'text-white/75'
+                  className={`relative z-10 flex items-center gap-0.5 text-[10px] font-mono tabular-nums ${
+                    isSelected ? 'text-slate-700' : 'text-slate-300'
                   }`}
                   title={`Volume ها: ${proj.volumes.map((v) => v.name).join('، ')}`}
                 >
@@ -1252,7 +1260,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                   {proj.volumes.length}
                 </span>
               )}
-              <span className={`text-[10px] font-mono tabular-nums ${isSelected ? 'text-black/70' : 'text-white/50'}`}>
+              <span className={`relative z-10 text-[10px] font-mono tabular-nums ${isSelected ? 'text-slate-600' : 'text-slate-400'}`}>
                 ({proj.services?.length || 0})
               </span>
             </button>
@@ -1264,25 +1272,25 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
       {selectedProject && (
         <div className="rounded-2xl glass-panel p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="h-10 w-10 rounded-xl border bg-white/10 border-white/25 text-white flex items-center justify-center shrink-0">
+            <div className="h-10 w-10 rounded-xl border bg-sky-500/10 border-sky-400/25 text-sky-400 flex items-center justify-center shrink-0">
               <FolderGit2 className="h-5 w-5" />
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
-                <h3 className="text-sm font-bold text-white truncate">{selectedProject.name}</h3>
-                <span className="text-[11px] text-white/55 font-medium">
+                <h3 className="text-sm font-bold text-slate-100 truncate">{selectedProject.name}</h3>
+                <span className="text-[11px] text-slate-400 font-medium">
                   · همگام‌سازی‌شده از ریلوی
                 </span>
               </div>
-              <p className="text-xs text-white/55 truncate mt-0.5">
-                {selectedProject.description || 'بدون توضیحات'} · <span className="font-mono tabular-nums">{selectedProject.services?.length || 0}</span> سرویس فعال
+              <p className="text-xs text-slate-400 truncate mt-0.5">
+                {selectedProject.description || 'بدون توضیحات'} · <span className="font-mono tabular-nums text-slate-200">{selectedProject.services?.length || 0}</span> سرویس فعال
                 {(selectedProject.volumes?.length || 0) > 0 && (
                   <span
-                    className="text-white/80"
+                    className="text-slate-300"
                     title={selectedProject.volumes!.map((v) => v.name).join('، ')}
                   >
                     {' '}
-                    · {selectedProject.volumes!.length} Volume
+                    · <span className="font-mono tabular-nums">{selectedProject.volumes!.length}</span> Volume
                   </span>
                 )}
               </p>
@@ -1292,10 +1300,10 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
           <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto justify-end flex-wrap">
             <button
               onClick={() => openVolumeModal(selectedProject)}
-              className="flex items-center gap-1.5 rounded-xl bg-white/[0.06] border border-white/20 px-3 py-1.5 text-xs font-semibold text-white hover:bg-white/[0.12] hover:border-white/40 transition btn-press"
+              className="flex items-center gap-1.5 rounded-xl bg-white/[0.04] border border-white/[0.12] px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-white/[0.09] hover:border-white/25 hover:text-white transition btn-press"
               title="مدیریت Volume های این پروژه (project.volumes / volumeDelete)"
             >
-              <HardDrive className="h-3.5 w-3.5" />
+              <HardDrive className="h-3.5 w-3.5 text-sky-400" />
               <span>
                 Volume‌ها
                 {(selectedProject.volumes?.length || 0) > 0 ? ` (${selectedProject.volumes!.length})` : ''}
@@ -1304,7 +1312,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
 
             <button
               onClick={onOpenDeploy}
-              className="flex items-center gap-1.5 rounded-xl bg-white px-3 py-1.5 text-xs font-bold text-black hover:bg-white/90 transition btn-press"
+              className="flex items-center gap-1.5 rounded-xl bg-slate-100 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-white transition btn-press"
             >
               <Plus className="h-3.5 w-3.5" />
               <span>افزودن سرویس</span>
@@ -1320,7 +1328,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                   }
                 }
               }}
-              className="flex items-center gap-1.5 rounded-xl bg-rose-500/15 border border-rose-400/35 px-3 py-1.5 text-xs font-semibold text-rose-300 hover:bg-rose-500/25 transition btn-press"
+              className="flex items-center gap-1.5 rounded-xl bg-rose-500/10 border border-rose-400/30 px-3 py-1.5 text-xs font-semibold text-rose-300 hover:bg-rose-500/20 transition btn-press"
               title="حذف کامل پروژه"
             >
               <Trash2 className="h-3.5 w-3.5" />
@@ -1333,7 +1341,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
       {/* Search and Status Filters */}
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 rounded-2xl glass-panel p-2.5 max-w-full overflow-hidden">
         <div className="relative flex-1 min-w-0">
-          <Search className="absolute right-3 top-2.5 h-4 w-4 text-white/45" />
+          <Search className="absolute right-3 top-2.5 h-4 w-4 text-slate-500" />
           <input
             type="text"
             placeholder="جستجوی نود بر اساس نام سرویس یا ایمیج..."
@@ -1361,24 +1369,24 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
 
       {/* Services Cards List */}
       {filteredServices.length === 0 ? (
-        <div className="rounded-3xl border border-dashed border-white/25 bg-white/[0.03] p-8 sm:p-12 text-center max-w-full backdrop-blur-xl">
-          <div className="h-12 w-12 rounded-2xl bg-white/10 border border-white/25 text-white flex items-center justify-center mx-auto mb-3">
+        <div className="rounded-3xl border border-dashed border-white/[0.14] bg-white/[0.02] p-8 sm:p-12 text-center max-w-full">
+          <div className="h-12 w-12 rounded-2xl bg-sky-500/10 border border-sky-400/25 text-sky-400 flex items-center justify-center mx-auto mb-3">
             <Server className="h-6 w-6" />
           </div>
-          <h3 className="text-sm font-bold text-white mb-1">هیچ سرویسی در این نما یافت نشد</h3>
-          <p className="text-xs text-white/55 max-w-md mx-auto mb-4">
+          <h3 className="text-sm font-bold text-slate-100 mb-1">هیچ سرویسی در این نما یافت نشد</h3>
+          <p className="text-xs text-slate-400 max-w-md mx-auto mb-4">
             می‌توانید با استفاده از روش‌های رسمی API ریلوی سرویس جدید دیپلوی کنید.
           </p>
           <button
             onClick={onOpenDeploy}
-            className="rounded-xl bg-white px-4 py-2 text-xs font-bold text-black hover:bg-white/90 transition btn-press"
+            className="rounded-xl bg-slate-100 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-white transition btn-press"
           >
             دیپلوی اولین سرویس
           </button>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5 max-w-full overflow-hidden">
-          {filteredServices.map((srv) => {
+          {filteredServices.map((srv, idx) => {
             const parentAccount = accounts.find((a) => a.id === srv.accountId);
             const isHealthy = srv.status === 'healthy';
             const isManualSource =
@@ -1394,17 +1402,18 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
             return (
               <div
                 key={srv.id}
-                className="rounded-2xl glass-panel glass-panel-hover p-4 flex flex-col justify-between max-w-full overflow-hidden"
+                style={{ animationDelay: `${Math.min(idx, 8) * 35}ms` }}
+                className="rounded-2xl glass-panel glass-panel-hover p-4 flex flex-col justify-between max-w-full overflow-hidden item-enter"
               >
                 <div>
                   {/* Top Bar Account & Status */}
                   <div className="flex items-center justify-between gap-1 mb-2.5">
                     <div className="flex items-center gap-1.5 min-w-0">
                       <div
-                        className="h-2 w-2 rounded-full shrink-0 ring-1 ring-white/30"
-                        style={{ backgroundColor: parentAccount?.color || '#FFFFFF' }}
+                        className="h-2 w-2 rounded-full shrink-0 ring-1 ring-white/25"
+                        style={{ backgroundColor: parentAccount?.color || '#38BDF8' }}
                       />
-                      <span className="text-[10px] text-white/60 truncate max-w-[110px]">
+                      <span className="text-[10px] text-slate-400 truncate max-w-[110px]">
                         {parentAccount?.name || 'حذف شده'}
                       </span>
                     </div>
@@ -1415,13 +1424,13 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                       </span>
                     )}
                     {isDeploying && (
-                      <span className="text-[10px] font-semibold text-white flex items-center gap-1 shrink-0">
+                      <span className="text-[10px] font-semibold text-sky-400 flex items-center gap-1 shrink-0">
                         <RotateCw className="h-2.5 w-2.5 animate-spin" />
                         در حال بیلد
                       </span>
                     )}
                     {isStopped && (
-                      <span className="text-[10px] font-medium text-white/45 shrink-0">
+                      <span className="text-[10px] font-medium text-slate-500 shrink-0">
                         متوقف
                       </span>
                     )}
@@ -1432,14 +1441,14 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                       </span>
                     )}
                     {isSleeping && (
-                      <span className="text-[10px] font-semibold text-white/65 shrink-0">
+                      <span className="text-[10px] font-semibold text-slate-400 shrink-0">
                         خواب
                       </span>
                     )}
                   </div>
 
                   {/* Real Railway deployment status */}
-                  <div className="flex items-center gap-1.5 mb-2.5 -mt-1 text-[9px] font-mono text-white/45">
+                  <div className="flex items-center gap-1.5 mb-2.5 -mt-1 text-[9px] font-mono text-slate-500">
                     <span>railway:</span>
                     <span className={`font-bold ${railStatusColor(srv)}`}>
                       {srv.deploymentStopped ? 'STOPPED' : srv.deploymentStatus || '—'}
@@ -1482,15 +1491,15 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                       <div
                         className={`mb-2.5 rounded-xl border px-2.5 py-2 ${
                           isRunning
-                            ? 'bg-white/10 border-white/30'
+                            ? 'bg-sky-500/10 border-sky-400/30'
                             : isSuccess
-                              ? 'bg-emerald-500/10 border-emerald-400/35'
-                              : 'bg-rose-500/10 border-rose-400/35'
+                              ? 'bg-emerald-500/10 border-emerald-400/30'
+                              : 'bg-rose-500/10 border-rose-400/30'
                         }`}
                       >
                         <div className="flex items-center gap-2 text-[11px] font-medium">
                           {isRunning ? (
-                            <RotateCw className="h-3.5 w-3.5 shrink-0 animate-spin text-white" />
+                            <RotateCw className="h-3.5 w-3.5 shrink-0 animate-spin text-sky-400" />
                           ) : isSuccess ? (
                             <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
                           ) : (
@@ -1498,14 +1507,14 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                           )}
                           <span
                             className={`truncate flex-1 font-mono ${
-                              isRunning ? 'text-white' : isSuccess ? 'text-emerald-200' : 'text-rose-200'
+                              isRunning ? 'text-sky-200' : isSuccess ? 'text-emerald-200' : 'text-rose-200'
                             }`}
                             title={effective.phase}
                           >
                             {stage}
                           </span>
                           {isRunning && startedAt && (
-                            <span className="shrink-0 font-mono text-[10px] tabular-nums text-white/75" dir="ltr">
+                            <span className="shrink-0 font-mono text-[10px] tabular-nums text-sky-300" dir="ltr">
                               {elapsedLabel}
                             </span>
                           )}
@@ -1514,7 +1523,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                               href={`https://${(effective as ServiceDeployState).domain}`}
                               target="_blank"
                               rel="noreferrer"
-                              className="font-mono text-[9px] bg-white text-black px-2 py-0.5 rounded-lg font-bold shrink-0 hover:bg-white/90 transition"
+                              className="font-mono text-[9px] bg-slate-100 text-slate-950 px-2 py-0.5 rounded-lg font-bold shrink-0 hover:bg-white transition"
                             >
                               دامنه
                             </a>
@@ -1693,12 +1702,12 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
 
                   {/* Title & Domain */}
                   <div className="flex items-start gap-2.5 mb-3">
-                    <div className="text-2xl p-2 rounded-xl bg-white/[0.06] border border-white/20 shrink-0">
+                    <div className="text-2xl p-2 rounded-xl bg-white/[0.04] border border-white/[0.1] shrink-0">
                       <ServiceIcon icon={srv.icon} alt={srv.name} imgClassName="h-6 w-6" />
                     </div>
                     <div className="min-w-0 flex-1">
-                      <h3 className="font-extrabold text-white text-sm truncate">{srv.name}</h3>
-                      <div className="text-[10px] font-mono text-white/55 truncate mt-0.5">
+                      <h3 className="font-extrabold text-slate-100 text-sm truncate">{srv.name}</h3>
+                      <div className="text-[10px] font-mono text-slate-400 truncate mt-0.5">
                         {srv.imageOrRepo}
                       </div>
                       {srv.domains && srv.domains.length > 0 && (
@@ -1706,12 +1715,12 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                           href={`https://${domainLabel(srv.domains[0])}`}
                           target="_blank"
                           rel="noreferrer"
-                          className="inline-flex items-center gap-1 text-[10px] text-white/80 hover:text-white mt-1 truncate"
+                          className="inline-flex items-center gap-1 text-[10px] text-sky-400 hover:text-sky-300 mt-1 truncate"
                         >
                           <Globe className="h-2.5 w-2.5 shrink-0" />
                           <span className="truncate">{domainLabel(srv.domains[0])}</span>
                           {srv.domains.length > 1 && (
-                            <span className="text-white/45 shrink-0">+{srv.domains.length - 1}</span>
+                            <span className="text-slate-500 shrink-0">+{srv.domains.length - 1}</span>
                           )}
                           <ExternalLink className="h-2.5 w-2.5 shrink-0" />
                         </a>
@@ -1720,28 +1729,28 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                   </div>
 
                   {/* Live Metrics Gauge Bars */}
-                  <div className="space-y-2.5 my-3 pt-3 border-t border-white/12 text-[11px]">
+                  <div className="space-y-2.5 my-3 pt-3 border-t border-white/[0.08] text-[11px]">
                     <div>
-                      <div className="flex justify-between text-white/60 mb-1 text-[10px]">
+                      <div className="flex justify-between text-slate-400 mb-1 text-[10px]">
                         <span>مصرف CPU</span>
-                        <span className="font-mono tabular-nums text-white font-bold">{srv.cpuUsage}%</span>
+                        <span className="font-mono tabular-nums text-sky-300 font-bold">{srv.cpuUsage}%</span>
                       </div>
-                      <div className="h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
+                      <div className="h-1.5 w-full rounded-full bg-white/[0.08] overflow-hidden">
                         <div
-                          className="h-full rounded-full bg-white transition-all duration-300"
+                          className="h-full rounded-full bg-sky-400 transition-all duration-300"
                           style={{ width: `${Math.min(100, srv.cpuUsage)}%` }}
                         />
                       </div>
                     </div>
 
                     <div>
-                      <div className="flex justify-between text-white/60 mb-1 text-[10px]">
+                      <div className="flex justify-between text-slate-400 mb-1 text-[10px]">
                         <span>رم (RAM)</span>
-                        <span className="font-mono tabular-nums text-white font-bold">{srv.memoryUsage}MB / {srv.memoryLimit}MB</span>
+                        <span className="font-mono tabular-nums text-slate-200 font-bold">{srv.memoryUsage}MB / {srv.memoryLimit}MB</span>
                       </div>
-                      <div className="h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
+                      <div className="h-1.5 w-full rounded-full bg-white/[0.08] overflow-hidden">
                         <div
-                          className="h-full rounded-full bg-white/75 transition-all duration-300"
+                          className="h-full rounded-full bg-slate-300 transition-all duration-300"
                           style={{ width: `${Math.min(100, (srv.memoryUsage / srv.memoryLimit) * 100)}%` }}
                         />
                       </div>
@@ -1750,11 +1759,11 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                 </div>
 
                 {/* Footer Toolbar Controls */}
-                <div className="pt-2.5 border-t border-white/15 flex items-center justify-between gap-1 flex-wrap">
+                <div className="pt-2.5 border-t border-white/[0.08] flex items-center justify-between gap-1 flex-wrap">
                   <div className="flex items-center gap-1">
                     <button
                       onClick={() => setSelectedEnvService(srv.id)}
-                      className="rounded-lg border border-white/20 bg-white/[0.05] p-1.5 text-white/70 hover:text-white hover:border-white/45 hover:bg-white/[0.12] transition"
+                      className="rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:border-white/25 hover:bg-white/[0.09] transition"
                       title="مدیریت متغیرهای محیطی (variableUpsert)"
                     >
                       <Sliders className="h-3.5 w-3.5" />
@@ -1765,28 +1774,28 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                         const firstPort = (srv.domains || []).find((d) => d.targetPort)?.targetPort;
                         if (firstPort) setTargetPortInput(Number(firstPort));
                       }}
-                      className="rounded-lg border border-white/20 bg-white/[0.05] p-1.5 text-white/70 hover:text-white hover:border-white/45 hover:bg-white/[0.12] transition"
+                      className="rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:border-white/25 hover:bg-white/[0.09] transition"
                       title="تنظیم دامنه (serviceDomainCreate / customDomainCreate / delete)"
                     >
                       <Globe className="h-3.5 w-3.5" />
                     </button>
                     <button
                       onClick={() => setSelectedBuildConfigService(srv)}
-                      className="rounded-lg border border-white/20 bg-white/[0.05] p-1.5 text-white/70 hover:text-white hover:border-white/45 hover:bg-white/[0.12] transition"
+                      className="rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:border-white/25 hover:bg-white/[0.09] transition"
                       title="تنظیمات بیلد و نحوه اجرا (serviceInstanceUpdate)"
                     >
                       <Wrench className="h-3.5 w-3.5" />
                     </button>
                     <button
                       onClick={() => setSelectedVolumeService(srv)}
-                      className="rounded-lg border border-white/20 bg-white/[0.05] p-1.5 text-white/70 hover:text-white hover:border-white/45 hover:bg-white/[0.12] transition"
+                      className="rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:border-white/25 hover:bg-white/[0.09] transition"
                       title="ایجاد دیسک پایدار Volume (volumeCreate)"
                     >
                       <HardDrive className="h-3.5 w-3.5" />
                     </button>
                     <button
                       onClick={() => openDeployLogs(srv)}
-                      className="rounded-lg border border-white/20 bg-white/[0.05] p-1.5 text-white/70 hover:text-white hover:border-white/45 hover:bg-white/[0.12] transition"
+                      className="rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:border-white/25 hover:bg-white/[0.09] transition"
                       title="لاگ‌های دیپلوی این سرویس (deploymentLogs)"
                     >
                       <Terminal className="h-3.5 w-3.5" />
@@ -1796,14 +1805,14 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                   <div className="flex items-center gap-1">
                     <button
                       onClick={() => runCardAction(srv, restartService, 'درخواست ری‌استارت به ریلوی ارسال شد.')}
-                      className="rounded-lg border border-white/20 bg-white/[0.05] p-1.5 text-white/70 hover:text-white hover:border-white/45 hover:bg-white/[0.12] transition"
+                      className="rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:border-white/25 hover:bg-white/[0.09] transition"
                       title="ری‌استارت سرویس (deploymentRestart)"
                     >
                       <RotateCw className="h-3.5 w-3.5" />
                     </button>
                     <button
                       onClick={() => runCardAction(srv, redeployService, 'دیپلوی مجدد در ریلوی صف شد.')}
-                      className="rounded-lg border border-white/20 bg-white/[0.05] p-1.5 text-white/70 hover:text-white hover:border-white/45 hover:bg-white/[0.12] transition"
+                      className="rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:border-white/25 hover:bg-white/[0.09] transition"
                       title="دیپلوی مجدد (deploymentRedeploy)"
                     >
                       <Rocket className="h-3.5 w-3.5" />
@@ -1822,7 +1831,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                           void runCardAction(srv, updateSourceService, 'آپدیت از آخرین سورس در ریلوی صف شد.');
                         }
                       }}
-                      className="rounded-lg border border-white/20 bg-white/[0.05] p-1.5 text-white/70 hover:text-white hover:border-white/45 hover:bg-white/[0.12] transition"
+                      className="rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:border-white/25 hover:bg-white/[0.09] transition"
                       title={
                         isManualSource
                           ? 'آپدیت سرویس با آپلود سورس جدید (این سرویس ریپو/ایمیج ندارد)'
@@ -1835,7 +1844,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                     {isHealthy ? (
                       <button
                         onClick={() => runCardAction(srv, stopService, 'سرویس روی ریلوی متوقف شد.')}
-                        className="rounded-lg border border-white/20 bg-white/[0.05] p-1.5 text-white/70 hover:text-rose-400 hover:border-rose-400/40 transition"
+                        className="rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-rose-400 hover:border-rose-400/35 transition"
                         title="توقف سرویس (deploymentStop)"
                       >
                         <Square className="h-3.5 w-3.5 fill-current" />
@@ -1843,7 +1852,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                     ) : (
                       <button
                         onClick={() => runCardAction(srv, startService, 'روشن کردن سرویس در ریلوی ارسال شد.')}
-                        className="rounded-lg border border-white/20 bg-white/[0.05] p-1.5 text-emerald-400 hover:bg-emerald-500/15 hover:border-emerald-400/40 transition"
+                        className="rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-emerald-400 hover:bg-emerald-500/15 hover:border-emerald-400/35 transition"
                         title="روشن کردن سرویس (deploymentRestart)"
                       >
                         <Play className="h-3.5 w-3.5 fill-current" />
@@ -1862,8 +1871,8 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                       }}
                       className={
                         confirmDeleteId === srv.id
-                          ? 'rounded-lg border border-rose-400 bg-rose-500/20 p-1.5 text-rose-300 transition animate-pulse'
-                          : 'rounded-lg border border-white/20 bg-white/[0.05] p-1.5 text-white/70 hover:text-rose-400 hover:border-rose-400/40 transition'
+                          ? 'rounded-lg border border-rose-400/60 bg-rose-500/20 p-1.5 text-rose-200 transition'
+                          : 'rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-rose-400 hover:border-rose-400/35 transition'
                       }
                       title={
                         confirmDeleteId === srv.id
@@ -1885,9 +1894,9 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
       {/* Lifecycle action toast */}
       {cardActionToast && (
         <div
-          className={`fixed bottom-5 left-1/2 -translate-x-1/2 z-[2500] rounded-xl glass-modal px-4 py-2.5 text-xs font-semibold max-w-[90vw] ${
+          className={`fixed bottom-5 left-1/2 -translate-x-1/2 z-[2500] rounded-xl glass-modal px-4 py-2.5 text-xs font-semibold max-w-[90vw] toast-anim ${
             cardActionToast.kind === 'ok'
-              ? 'border-white/30 text-white'
+              ? 'border-sky-400/35 text-slate-100'
               : 'border-rose-400/40 text-rose-300'
           }`}
           role="status"
@@ -1898,19 +1907,19 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
 
       {/* 1. Environment Variables Modal */}
       {selectedEnvService && (
-        <div className="fixed inset-0 z-[2000] flex items-center justify-center bg-black/80 p-3 backdrop-blur-md modal-backdrop-anim overflow-y-auto">
+        <div className="fixed inset-0 z-[2000] flex items-center justify-center bg-[#050811]/55 p-3 backdrop-blur-md modal-backdrop-anim overflow-y-auto">
           <div className="w-[94vw] max-w-xl rounded-3xl glass-modal p-5 overflow-y-auto max-h-[90vh] modal-content-anim">
-            <div className="flex items-center justify-between border-b border-white/15 pb-3 mb-4">
+            <div className="flex items-center justify-between border-b border-white/[0.08] pb-3 mb-4">
               <div className="flex items-center gap-2">
-                <Sliders className="h-5 w-5 text-white" />
+                <Sliders className="h-5 w-5 text-sky-400" />
                 <div>
-                  <h3 className="text-sm font-bold text-white">متغیرهای محیطی {selectedEnvService.name}</h3>
-                  <p className="text-[10px] text-white/50 font-mono">variableUpsert & variableDelete API</p>
+                  <h3 className="text-sm font-bold text-slate-100">متغیرهای محیطی {selectedEnvService.name}</h3>
+                  <p className="text-[10px] text-slate-400 font-mono">variableUpsert & variableDelete API</p>
                 </div>
               </div>
               <button
                 onClick={() => setSelectedEnvService(null)}
-                className="rounded-xl border border-white/20 p-1.5 text-white/60 hover:text-white hover:bg-white/10 transition"
+                className="rounded-xl border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:bg-white/[0.08] transition"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -1935,12 +1944,12 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
               </div>
 
               <div className="flex items-center justify-between glass-well p-2.5 rounded-xl text-xs">
-                <label className="flex items-center gap-2 cursor-pointer text-white/80">
+                <label className="flex items-center gap-2 cursor-pointer text-slate-300">
                   <input
                     type="checkbox"
                     checked={skipDeploysToggle}
                     onChange={(e) => setSkipDeploysToggle(e.target.checked)}
-                    className="rounded accent-white"
+                    className="rounded accent-sky-400"
                   />
                   <span>skipDeploys (اعمال متغیر بدون ری‌استارت فوری)</span>
                 </label>
@@ -1948,27 +1957,27 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                 <button
                   onClick={handleAddVariable}
                   disabled={isSavingVar || !varKeyInput.trim()}
-                  className="rounded-xl bg-white px-3 py-1.5 text-xs font-bold text-black hover:bg-white/90 transition disabled:opacity-50"
+                  className="rounded-xl bg-slate-100 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-white transition disabled:opacity-50 btn-press"
                 >
                   افزودن متغیر
                 </button>
               </div>
 
               <div className="rounded-2xl glass-well p-3 space-y-2 max-h-56 overflow-y-auto">
-                <span className="text-[11px] font-bold text-white/60 block mb-1">لیست متغیرهای فعال:</span>
+                <span className="text-[11px] font-bold text-slate-400 block mb-1">لیست متغیرهای فعال:</span>
                 {Object.entries(selectedEnvService.envVars || {}).length === 0 ? (
-                  <p className="text-xs text-white/45 text-center py-4">هیچ متغیری هنوز ست نشده است.</p>
+                  <p className="text-xs text-slate-500 text-center py-4">هیچ متغیری هنوز ست نشده است.</p>
                 ) : (
                   Object.entries(selectedEnvService.envVars || {}).map(([k, v]) => (
-                    <div key={k} className="flex items-center justify-between bg-white/[0.05] p-2 rounded-xl text-xs font-mono border border-white/15">
+                    <div key={k} className="flex items-center justify-between bg-white/[0.03] p-2 rounded-xl text-xs font-mono border border-white/[0.08]">
                       <div className="truncate min-w-0 mr-2">
-                        <span className="text-white font-bold">{k}</span>
-                        <span className="text-white/40 mx-1.5">=</span>
-                        <span className="text-white/75">{v}</span>
+                        <span className="text-sky-300 font-bold">{k}</span>
+                        <span className="text-slate-500 mx-1.5">=</span>
+                        <span className="text-slate-200">{v}</span>
                       </div>
                       <button
                         onClick={() => handleDeleteVariable(k)}
-                        className="text-white/50 hover:text-rose-400 shrink-0"
+                        className="text-slate-400 hover:text-rose-400 shrink-0 transition"
                         title="حذف متغیر"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
@@ -1984,19 +1993,19 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
 
       {/* 2. Domain Management Modal */}
       {selectedDomainService && (
-        <div className="fixed inset-0 z-[2000] flex items-center justify-center bg-black/80 p-3 backdrop-blur-md modal-backdrop-anim overflow-y-auto">
+        <div className="fixed inset-0 z-[2000] flex items-center justify-center bg-[#050811]/55 p-3 backdrop-blur-md modal-backdrop-anim overflow-y-auto">
           <div className="w-[94vw] max-w-lg rounded-3xl glass-modal p-5 modal-content-anim">
-            <div className="flex items-center justify-between border-b border-white/15 pb-3 mb-4">
+            <div className="flex items-center justify-between border-b border-white/[0.08] pb-3 mb-4">
               <div className="flex items-center gap-2">
-                <Globe className="h-5 w-5 text-white" />
+                <Globe className="h-5 w-5 text-sky-400" />
                 <div>
-                  <h3 className="text-sm font-bold text-white">مدیریت دامنه‌ها و SSL {selectedDomainService.name}</h3>
-                  <p className="text-[10px] text-white/50 font-mono">serviceDomainCreate & customDomainCreate API</p>
+                  <h3 className="text-sm font-bold text-slate-100">مدیریت دامنه‌ها و SSL {selectedDomainService.name}</h3>
+                  <p className="text-[10px] text-slate-400 font-mono">serviceDomainCreate & customDomainCreate API</p>
                 </div>
               </div>
               <button
                 onClick={() => { setSelectedDomainService(null); setDnsRecordsInfo(null); }}
-                className="rounded-xl border border-white/20 p-1.5 text-white/60 hover:text-white hover:bg-white/10 transition"
+                className="rounded-xl border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:bg-white/[0.08] transition"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -2005,11 +2014,11 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
             <div className="space-y-4">
               <div className="rounded-2xl glass-well p-3.5 space-y-2">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-white">۱. ایجاد زیردامنه رایگان (*.up.railway.app)</span>
+                  <span className="text-xs font-bold text-slate-100">۱. ایجاد زیردامنه رایگان (*.up.railway.app)</span>
                   <button
                     onClick={handleCreateFreeSubdomain}
                     disabled={isCreatingDomain}
-                    className="rounded-xl bg-white px-3 py-1.5 text-xs font-bold text-black hover:bg-white/90 transition disabled:opacity-50 shrink-0"
+                    className="rounded-xl bg-slate-100 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-white transition disabled:opacity-50 shrink-0 btn-press"
                   >
                     ساخت زیردامنه رایگان
                   </button>
@@ -2017,7 +2026,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
               </div>
 
               <div className="rounded-2xl glass-well p-3.5 space-y-2.5">
-                <span className="text-xs font-bold text-white block">۲. اتصال دامنه اختصاصی (Custom Domain)</span>
+                <span className="text-xs font-bold text-slate-100 block">۲. اتصال دامنه اختصاصی (Custom Domain)</span>
                 <div className="flex items-center gap-2">
                   <input
                     type="text"
@@ -2029,18 +2038,18 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                   <button
                     onClick={handleCreateCustomDomain}
                     disabled={isCreatingDomain || !customDomainInput.trim()}
-                    className="rounded-xl bg-white px-3 py-1.5 text-xs font-bold text-black hover:bg-white/90 transition disabled:opacity-50 shrink-0"
+                    className="rounded-xl bg-slate-100 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-white transition disabled:opacity-50 shrink-0 btn-press"
                   >
                     اتصال دامنه
                   </button>
                 </div>
 
                 {dnsRecordsInfo && (
-                  <div className="mt-3 bg-white/[0.04] rounded-xl p-3 border border-white/15 text-[11px] font-mono space-y-1">
-                    <span className="text-white font-bold block mb-1">تنظیمات CNAME در DNS Provider:</span>
+                  <div className="mt-3 bg-white/[0.03] rounded-xl p-3 border border-white/[0.08] text-[11px] font-mono space-y-1">
+                    <span className="text-sky-300 font-bold block mb-1">تنظیمات CNAME در DNS Provider:</span>
                     {dnsRecordsInfo.map((r, i) => (
-                      <div key={i} className="text-white/75">
-                        Type: <span className="text-white">{r.type}</span> | Name: <span className="text-white">{r.name}</span> | Value: <span className="text-white/90">{r.value}</span>
+                      <div key={i} className="text-slate-300">
+                        Type: <span className="text-slate-100">{r.type}</span> | Name: <span className="text-slate-100">{r.name}</span> | Value: <span className="text-sky-300">{r.value}</span>
                       </div>
                     ))}
                   </div>
@@ -2049,13 +2058,13 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
 
               <div className="rounded-2xl glass-well p-3">
                 <div className="flex items-center justify-between mb-2">
-                  <span className="text-[11px] font-bold text-white/65">
+                  <span className="text-[11px] font-bold text-slate-400">
                     دامنه‌های متصل فعال ({selectedDomainService.domains?.length || 0})
                   </span>
                   <button
                     onClick={handleRefreshDomains}
                     disabled={isRefreshingDomains}
-                    className="flex items-center gap-1 rounded-lg border border-white/20 px-2 py-1 text-[10px] text-white/75 hover:text-white hover:border-white/40 transition disabled:opacity-50"
+                    className="flex items-center gap-1 rounded-lg border border-white/[0.12] bg-white/[0.03] px-2 py-1 text-[10px] text-slate-300 hover:text-white hover:border-white/25 transition disabled:opacity-50"
                     title="بازخوانی دامنه‌ها از ریلوی"
                   >
                     <RotateCw className={`h-3 w-3 ${isRefreshingDomains ? 'animate-spin' : ''}`} />
@@ -2070,7 +2079,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                 )}
 
                 {!selectedDomainService.domains?.length && !isRefreshingDomains && (
-                  <p className="text-[11px] text-white/45 py-2 text-center">
+                  <p className="text-[11px] text-slate-500 py-2 text-center">
                     دامنه‌ای روی این سرویس ثبت نشده است.
                   </p>
                 )}
@@ -2081,18 +2090,18 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                   return (
                     <div
                       key={entry?.id || label}
-                      className="flex items-center justify-between gap-2 text-xs font-mono bg-white/[0.05] p-2 rounded-xl border border-white/15 mb-1"
+                      className="flex items-center justify-between gap-2 text-xs font-mono bg-white/[0.03] p-2 rounded-xl border border-white/[0.08] mb-1"
                     >
                       <div className="min-w-0 flex-1">
                         <a
                           href={`https://${label}`}
                           target="_blank"
                           rel="noreferrer"
-                          className="block truncate text-white hover:underline"
+                          className="block truncate text-sky-300 hover:underline"
                         >
                           {label}
                         </a>
-                        <div className="flex items-center gap-1.5 mt-0.5 text-[10px] text-white/55">
+                        <div className="flex items-center gap-1.5 mt-0.5 text-[10px] text-slate-400">
                           <span>{entry?.kind === 'custom' ? 'Custom' : 'Railway'}</span>
                           {entry?.targetPort ? (
                             <span>· port {entry.targetPort}</span>
@@ -2103,7 +2112,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                         <button
                           onClick={() => handleDeleteDomain(entry)}
                           disabled={isCreatingDomain}
-                          className="shrink-0 rounded-lg border border-rose-400/35 bg-rose-500/10 p-1.5 text-rose-300 hover:bg-rose-500/20 transition disabled:opacity-50"
+                          className="shrink-0 rounded-lg border border-rose-400/30 bg-rose-500/10 p-1.5 text-rose-300 hover:bg-rose-500/20 transition disabled:opacity-50"
                           title="حذف دامنه از ریلوی"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
@@ -2120,19 +2129,19 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
 
       {/* 3. Build & Run Config Modal */}
       {selectedBuildConfigService && (
-        <div className="fixed inset-0 z-[2000] flex items-center justify-center bg-black/80 p-3 backdrop-blur-md modal-backdrop-anim overflow-y-auto">
+        <div className="fixed inset-0 z-[2000] flex items-center justify-center bg-[#050811]/55 p-3 backdrop-blur-md modal-backdrop-anim overflow-y-auto">
           <div className="w-[94vw] max-w-lg rounded-3xl glass-modal p-5 overflow-y-auto max-h-[90vh] modal-content-anim">
-            <div className="flex items-center justify-between border-b border-white/15 pb-3 mb-4">
+            <div className="flex items-center justify-between border-b border-white/[0.08] pb-3 mb-4">
               <div className="flex items-center gap-2">
-                <Wrench className="h-5 w-5 text-white" />
+                <Wrench className="h-5 w-5 text-sky-400" />
                 <div>
-                  <h3 className="text-sm font-bold text-white">تنظیمات بیلد و اجرای {selectedBuildConfigService.name}</h3>
-                  <p className="text-[10px] text-white/50 font-mono">serviceInstanceUpdate API</p>
+                  <h3 className="text-sm font-bold text-slate-100">تنظیمات بیلد و اجرای {selectedBuildConfigService.name}</h3>
+                  <p className="text-[10px] text-slate-400 font-mono">serviceInstanceUpdate API</p>
                 </div>
               </div>
               <button
                 onClick={() => setSelectedBuildConfigService(null)}
-                className="rounded-xl border border-white/20 p-1.5 text-white/60 hover:text-white hover:bg-white/10 transition"
+                className="rounded-xl border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:bg-white/[0.08] transition"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -2140,7 +2149,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
 
             <div className="space-y-3 text-xs">
               <div>
-                <label className="block text-white/80 font-medium mb-1">انتخاب موتور بیلد (Builder)</label>
+                <label className="block text-slate-300 font-medium mb-1">انتخاب موتور بیلد (Builder)</label>
                 <select
                   value={builder}
                   onChange={(e) => setBuilder(e.target.value)}
@@ -2155,7 +2164,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-white/80 font-medium mb-1">دستور بیلد (Build Command)</label>
+                  <label className="block text-slate-300 font-medium mb-1">دستور بیلد (Build Command)</label>
                   <input
                     type="text"
                     value={buildCommand}
@@ -2166,7 +2175,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                 </div>
 
                 <div>
-                  <label className="block text-white/80 font-medium mb-1">دستور اجرا (Start Command)</label>
+                  <label className="block text-slate-300 font-medium mb-1">دستور اجرا (Start Command)</label>
                   <input
                     type="text"
                     value={startCommand}
@@ -2179,7 +2188,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-white/80 font-medium mb-1">مسیر Healthcheck</label>
+                  <label className="block text-slate-300 font-medium mb-1">مسیر Healthcheck</label>
                   <input
                     type="text"
                     value={healthcheckPath}
@@ -2190,7 +2199,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                 </div>
 
                 <div>
-                  <label className="block text-white/80 font-medium mb-1">Root Directory (Monorepo)</label>
+                  <label className="block text-slate-300 font-medium mb-1">Root Directory (Monorepo)</label>
                   <input
                     type="text"
                     value={rootDirectory}
@@ -2201,17 +2210,17 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                 </div>
               </div>
 
-              <div className="flex justify-end gap-2 pt-3 border-t border-white/15">
+              <div className="flex justify-end gap-2 pt-3 border-t border-white/[0.08]">
                 <button
                   onClick={() => setSelectedBuildConfigService(null)}
-                  className="rounded-xl border border-white/20 px-3.5 py-1.5 text-white/70 hover:text-white transition"
+                  className="rounded-xl border border-white/[0.12] bg-white/[0.03] px-3.5 py-1.5 text-slate-300 hover:text-white transition"
                 >
                   انصراف
                 </button>
                 <button
                   onClick={handleSaveInstanceConfig}
                   disabled={isSavingConfig}
-                  className="rounded-xl bg-white px-4 py-1.5 font-bold text-black hover:bg-white/90 transition disabled:opacity-50"
+                  className="rounded-xl bg-slate-100 px-4 py-1.5 font-bold text-slate-950 hover:bg-white transition disabled:opacity-50 btn-press"
                 >
                   ذخیره تنظیمات بیلد
                 </button>
@@ -2223,16 +2232,16 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
 
       {/* 4. Persistent Volume Modal */}
       {selectedVolumeService && (
-        <div className="fixed inset-0 z-[2000] flex items-center justify-center bg-black/80 p-3 backdrop-blur-md modal-backdrop-anim overflow-y-auto">
+        <div className="fixed inset-0 z-[2000] flex items-center justify-center bg-[#050811]/55 p-3 backdrop-blur-md modal-backdrop-anim overflow-y-auto">
           <div className="w-[92vw] max-w-md rounded-3xl glass-modal p-5 modal-content-anim">
-            <div className="flex items-center justify-between border-b border-white/15 pb-3 mb-4">
+            <div className="flex items-center justify-between border-b border-white/[0.08] pb-3 mb-4">
               <div className="flex items-center gap-2">
-                <HardDrive className="h-5 w-5 text-white" />
-                <h3 className="text-sm font-bold text-white">ایجاد دیسک پایدار Volume</h3>
+                <HardDrive className="h-5 w-5 text-sky-400" />
+                <h3 className="text-sm font-bold text-slate-100">ایجاد دیسک پایدار Volume</h3>
               </div>
               <button
                 onClick={() => setSelectedVolumeService(null)}
-                className="rounded-xl border border-white/20 p-1.5 text-white/60 hover:text-white hover:bg-white/10 transition"
+                className="rounded-xl border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:bg-white/[0.08] transition"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -2240,7 +2249,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
 
             <div className="space-y-3.5 text-xs">
               <div>
-                <label className="block text-white/80 font-medium mb-1">مسیر Mount Path روی کانتینر</label>
+                <label className="block text-slate-300 font-medium mb-1">مسیر Mount Path روی کانتینر</label>
                 <input
                   type="text"
                   value={mountPathInput}
@@ -2248,24 +2257,24 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                   placeholder="/app/data"
                   className="w-full rounded-xl glass-input px-3 py-2 font-mono"
                 />
-                <p className="text-[10px] text-white/50 mt-1">
-                  پیش‌فرض <span className="font-mono text-white/75">/app/data</span> — باید با مسیری که اپ
-                  رویش می‌نویسد یکی باشد (مثلاً <span className="font-mono text-white/75">/data</span> یا{' '}
-                  <span className="font-mono text-white/75">/var/lib/app</span>).
+                <p className="text-[10px] text-slate-400 mt-1">
+                  پیش‌فرض <span className="font-mono text-slate-200">/app/data</span> — باید با مسیری که اپ
+                  رویش می‌نویسد یکی باشد (مثلاً <span className="font-mono text-slate-200">/data</span> یا{' '}
+                  <span className="font-mono text-slate-200">/var/lib/app</span>).
                 </p>
               </div>
 
-              <div className="flex justify-end gap-2 pt-2 border-t border-white/15">
+              <div className="flex justify-end gap-2 pt-2 border-t border-white/[0.08]">
                 <button
                   onClick={() => setSelectedVolumeService(null)}
-                  className="rounded-xl border border-white/20 px-3.5 py-1.5 text-white/70 hover:text-white transition"
+                  className="rounded-xl border border-white/[0.12] bg-white/[0.03] px-3.5 py-1.5 text-slate-300 hover:text-white transition"
                 >
                   انصراف
                 </button>
                 <button
                   onClick={handleCreateVolumeSubmit}
                   disabled={isCreatingVolume}
-                  className="rounded-xl bg-white px-4 py-1.5 font-bold text-black hover:bg-white/90 transition"
+                  className="rounded-xl bg-slate-100 px-4 py-1.5 font-bold text-slate-950 hover:bg-white transition btn-press"
                 >
                   ایجاد دیسک Volume
                 </button>
@@ -2277,21 +2286,21 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
 
       {/* 4b. Manual source update */}
       {sourceUpdateService && (
-        <div className="fixed inset-0 z-[2000] flex items-center justify-center bg-black/80 p-3 backdrop-blur-md modal-backdrop-anim overflow-y-auto">
+        <div className="fixed inset-0 z-[2000] flex items-center justify-center bg-[#050811]/55 p-3 backdrop-blur-md modal-backdrop-anim overflow-y-auto">
           <div className="w-[96vw] max-w-lg rounded-3xl glass-modal p-4 sm:p-5 max-h-[90vh] overflow-y-auto modal-content-anim">
-            <div className="flex items-center justify-between gap-2 border-b border-white/15 pb-3 mb-3">
+            <div className="flex items-center justify-between gap-2 border-b border-white/[0.08] pb-3 mb-3">
               <div className="flex items-center gap-2 min-w-0">
-                <DownloadCloud className="h-5 w-5 text-white shrink-0" />
+                <DownloadCloud className="h-5 w-5 text-sky-400 shrink-0" />
                 <div className="min-w-0">
-                  <h3 className="text-sm font-bold text-white truncate">آپدیت سورس {sourceUpdateService.name}</h3>
-                  <p className="text-[10px] text-white/55">
+                  <h3 className="text-sm font-bold text-slate-100 truncate">آپدیت سورس {sourceUpdateService.name}</h3>
+                  <p className="text-[10px] text-slate-400">
                     این سرویس با آپلود دستی ساخته شده؛ برای به‌روزرسانی، سورس جدید را انتخاب کنید.
                   </p>
                 </div>
               </div>
               <button
                 onClick={() => setSourceUpdateService(null)}
-                className="rounded-lg border border-white/20 p-1.5 text-white/60 hover:text-white hover:bg-white/10 transition"
+                className="rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:bg-white/[0.08] transition"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -2303,7 +2312,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                   type="button"
                   onClick={() => setUpdateSourceMode('folder')}
                   className={`flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-[11px] font-medium transition ${
-                    updateSourceMode === 'folder' ? 'bg-white text-black font-bold' : 'text-white/65 hover:text-white'
+                    updateSourceMode === 'folder' ? 'bg-slate-100 text-slate-950 font-bold' : 'text-slate-400 hover:text-white'
                   }`}
                 >
                   <FolderGit2 className="h-3.5 w-3.5" />
@@ -2313,7 +2322,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                   type="button"
                   onClick={() => setUpdateSourceMode('zip')}
                   className={`flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-[11px] font-medium transition ${
-                    updateSourceMode === 'zip' ? 'bg-white text-black font-bold' : 'text-white/65 hover:text-white'
+                    updateSourceMode === 'zip' ? 'bg-slate-100 text-slate-950 font-bold' : 'text-slate-400 hover:text-white'
                   }`}
                 >
                   <Terminal className="h-3.5 w-3.5" />
@@ -2351,7 +2360,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                 onClick={() =>
                   updateSourceMode === 'folder' ? updateFolderRef.current?.click() : updateZipRef.current?.click()
                 }
-                className="w-full flex items-center justify-center gap-2 rounded-xl border border-dashed border-white/30 bg-white/[0.04] px-3 py-4 text-xs text-white/80 hover:border-white/60 hover:text-white transition"
+                className="w-full flex items-center justify-center gap-2 rounded-xl border border-dashed border-white/[0.2] bg-white/[0.02] px-3 py-4 text-xs text-slate-300 hover:border-sky-400/50 hover:text-white transition"
               >
                 {updateSourceEntries ? (
                   <>
@@ -2362,23 +2371,23 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                   </>
                 ) : (
                   <>
-                    <DownloadCloud className="h-4 w-4 text-white" />
+                    <DownloadCloud className="h-4 w-4 text-sky-400" />
                     <span>{updateSourceMode === 'folder' ? 'انتخاب پوشه پروژه' : 'انتخاب فایل zip'}</span>
                   </>
                 )}
               </button>
 
               {updateSourceEntries && (
-                <div className="text-[10px] text-white/55 text-center font-mono tabular-nums">
+                <div className="text-[10px] text-slate-400 text-center font-mono tabular-nums">
                   {updateSourceEntries.filter((e) => !e.directory).length.toLocaleString('fa-IR')} فایل ·{' '}
                   {formatBytes(updateSourceEntries.reduce((s, e) => s + (e.data ? e.data.length : 0), 0))}
                 </div>
               )}
 
               {Object.keys(updateVars).length > 0 && (
-                <div className="rounded-xl border border-white/20 bg-white/[0.05] p-2.5 space-y-1.5">
+                <div className="rounded-xl border border-white/[0.1] bg-white/[0.03] p-2.5 space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-bold text-white">
+                    <span className="text-[11px] font-bold text-slate-100">
                       {Object.keys(updateVars).length.toLocaleString('fa-IR')} متغیر محیطی
                       {updateDetectedEnv.fileName && (
                         <>
@@ -2397,8 +2406,8 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                         onClick={() => setEnvFromFileEnabled((v) => !v)}
                         className={`rounded-md px-2 py-0.5 text-[10px] font-semibold border transition ${
                           envFromFileEnabled
-                            ? 'border-white bg-white text-black'
-                            : 'border-white/20 bg-white/[0.05] text-white/60'
+                            ? 'border-slate-100 bg-slate-100 text-slate-950'
+                            : 'border-white/[0.12] bg-white/[0.04] text-slate-400'
                         }`}
                       >
                         {envFromFileEnabled ? 'اعمال می‌شود' : 'اعمال نشود'}
@@ -2410,7 +2419,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                       <span
                         key={key}
                         title={`${key}=${value}`}
-                        className="rounded-md bg-black/60 border border-white/15 px-1.5 py-0.5 font-mono text-[9px] text-white/85"
+                        className="rounded-md bg-black/50 border border-white/[0.08] px-1.5 py-0.5 font-mono text-[9px] text-slate-200"
                         dir="ltr"
                       >
                         {key}
@@ -2427,17 +2436,17 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                 </div>
               )}
 
-              <div className="flex justify-end gap-2 pt-2 border-t border-white/15">
+              <div className="flex justify-end gap-2 pt-2 border-t border-white/[0.08]">
                 <button
                   onClick={() => setSourceUpdateService(null)}
-                  className="rounded-xl border border-white/20 px-3.5 py-1.5 text-white/70 hover:text-white transition"
+                  className="rounded-xl border border-white/[0.12] bg-white/[0.03] px-3.5 py-1.5 text-slate-300 hover:text-white transition"
                 >
                   انصراف
                 </button>
                 <button
                   onClick={handleUpdateSourceSubmit}
                   disabled={isUpdatingSource || !updateSourceEntries}
-                  className="rounded-xl bg-white px-4 py-1.5 font-bold text-black hover:bg-white/90 transition disabled:opacity-50 flex items-center gap-1.5"
+                  className="rounded-xl bg-slate-100 px-4 py-1.5 font-bold text-slate-950 hover:bg-white transition disabled:opacity-50 flex items-center gap-1.5 btn-press"
                 >
                   {isUpdatingSource && <RotateCw className="h-3.5 w-3.5 animate-spin" />}
                   آپلود و دیپلوی مجدد
@@ -2450,16 +2459,16 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
 
       {/* 5. Deploy Logs Modal */}
       {selectedLogService && (
-        <div className="fixed inset-0 z-[2000] flex items-center justify-center bg-black/80 p-3 backdrop-blur-md modal-backdrop-anim overflow-y-auto">
+        <div className="fixed inset-0 z-[2000] flex items-center justify-center bg-[#050811]/55 p-3 backdrop-blur-md modal-backdrop-anim overflow-y-auto">
           <div className="w-[94vw] max-w-3xl rounded-3xl glass-modal p-4 sm:p-5 flex flex-col max-h-[85vh] modal-content-anim">
-            <div className="flex items-center justify-between gap-2 border-b border-white/15 pb-3 mb-3">
+            <div className="flex items-center justify-between gap-2 border-b border-white/[0.08] pb-3 mb-3">
               <div className="flex items-center gap-2 min-w-0">
-                <Terminal className="h-5 w-5 text-white shrink-0" />
+                <Terminal className="h-5 w-5 text-sky-400 shrink-0" />
                 <div className="min-w-0">
-                  <h3 className="text-sm font-bold text-white truncate">
+                  <h3 className="text-sm font-bold text-slate-100 truncate">
                     لاگ‌های {logSource === 'build' ? 'بیلد' : 'اجرای'} دیپلوی {selectedLogService.name}
                   </h3>
-                  <p className="text-[10px] text-white/45 font-mono truncate" dir="ltr">
+                  <p className="text-[10px] text-slate-400 font-mono truncate" dir="ltr">
                     {selectedLogService.latestDeploymentId || 'no deployment'}
                   </p>
                 </div>
@@ -2475,14 +2484,14 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                   onClick={() => loadDeployLogs(selectedLogService)}
                   disabled={isLoadingLogs}
                   title="تازه‌سازی لاگ"
-                  className="rounded-lg border border-white/20 p-1.5 text-white/65 hover:text-white hover:border-white/40 transition disabled:opacity-50"
+                  className="rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:border-white/25 transition disabled:opacity-50"
                 >
                   <RotateCw className={`h-3.5 w-3.5 ${isLoadingLogs ? 'animate-spin' : ''}`} />
                 </button>
                 <button
                   onClick={() => setSelectedLogService(null)}
                   title="بستن"
-                  className="rounded-lg border border-white/20 p-1.5 text-white/65 hover:text-white hover:border-white/40 transition"
+                  className="rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:border-white/25 transition"
                 >
                   <X className="h-4 w-4" />
                 </button>
@@ -2494,7 +2503,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
               className="flex-1 min-h-0 overflow-y-auto rounded-2xl glass-well p-3 font-mono text-[11px] space-y-1"
             >
               {isLoadingLogs ? (
-                <div className="py-10 text-center text-xs text-white/55">
+                <div className="py-10 text-center text-xs text-slate-400">
                   در حال دریافت لاگ از ریلوی...
                 </div>
               ) : logsError ? (
@@ -2502,13 +2511,13 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                   {logsError}
                 </div>
               ) : deployLogs.length === 0 ? (
-                <div className="py-10 text-center text-xs text-white/45">
+                <div className="py-10 text-center text-xs text-slate-500">
                   لاگی برای این استقرار برگردانده نشد.
                 </div>
               ) : (
                 deployLogs.map((log: any, i: number) => (
                   <div key={i} className="flex items-start gap-2 leading-relaxed">
-                    <span className="shrink-0 select-none text-white/40 tabular-nums">
+                    <span className="shrink-0 select-none text-slate-500 tabular-nums">
                       {deployLogTime(log?.timestamp)}
                     </span>
                     <span
@@ -2518,7 +2527,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                     >
                       {log?.severity || ''}
                     </span>
-                    <span className="min-w-0 whitespace-pre-wrap break-all text-white/85">
+                    <span className="min-w-0 whitespace-pre-wrap break-all text-slate-200">
                       {log?.message ?? ''}
                     </span>
                   </div>
@@ -2531,16 +2540,16 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
 
       {/* 7. Project Volumes Modal */}
       {volumeProject && (
-        <div className="fixed inset-0 z-[2000] flex items-center justify-center bg-black/80 p-3 backdrop-blur-md modal-backdrop-anim overflow-y-auto">
+        <div className="fixed inset-0 z-[2000] flex items-center justify-center bg-[#050811]/55 p-3 backdrop-blur-md modal-backdrop-anim overflow-y-auto">
           <div className="w-[92vw] max-w-lg rounded-3xl glass-modal p-5 modal-content-anim">
-            <div className="flex items-center justify-between border-b border-white/15 pb-3 mb-3">
+            <div className="flex items-center justify-between border-b border-white/[0.08] pb-3 mb-3">
               <div className="flex items-center gap-2 min-w-0">
-                <HardDrive className="h-5 w-5 text-white shrink-0" />
+                <HardDrive className="h-5 w-5 text-sky-400 shrink-0" />
                 <div className="min-w-0">
-                  <h3 className="text-sm font-bold text-white truncate">
+                  <h3 className="text-sm font-bold text-slate-100 truncate">
                     Volume های {volumeProject.name}
                   </h3>
-                  <p className="text-[10px] text-white/50 truncate">
+                  <p className="text-[10px] text-slate-400 truncate">
                     حذف Volume = پاک شدن کل داده‌های روی دیسک
                   </p>
                 </div>
@@ -2553,13 +2562,13 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                     if (acc) await syncAccountProjects(acc.id);
                   }}
                   title="تازه‌سازی وضعیت Volume از ریلوی"
-                  className="rounded-xl border border-white/20 p-1.5 text-white/60 hover:text-white hover:bg-white/10 transition"
+                  className="rounded-xl border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:bg-white/[0.08] transition"
                 >
                   <RotateCw className={`h-4 w-4 ${isLoadingInstances ? 'animate-spin' : ''}`} />
                 </button>
                 <button
                   onClick={() => setVolumeProjectId(null)}
-                  className="rounded-xl border border-white/20 p-1.5 text-white/60 hover:text-white hover:bg-white/10 transition"
+                  className="rounded-xl border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:bg-white/[0.08] transition"
                 >
                   <X className="h-4 w-4" />
                 </button>
@@ -2579,11 +2588,11 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
             )}
 
             {isLoadingInstances && volumeRows.length === 0 ? (
-              <div className="rounded-2xl glass-well px-4 py-8 text-center text-xs text-white/55">
+              <div className="rounded-2xl glass-well px-4 py-8 text-center text-xs text-slate-400">
                 در حال دریافت وضعیت Volume از ریلوی...
               </div>
             ) : volumeRows.length === 0 ? (
-              <div className="rounded-2xl glass-well px-4 py-8 text-center text-xs text-white/45">
+              <div className="rounded-2xl glass-well px-4 py-8 text-center text-xs text-slate-500">
                 Volume فعالی در این پروژه نیست.
               </div>
             ) : (
@@ -2611,14 +2620,14 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                         <div className="flex items-center justify-between gap-2">
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5">
-                              <span className="text-xs font-bold text-white truncate">{vol.name}</span>
+                              <span className="text-xs font-bold text-slate-100 truncate">{vol.name}</span>
                               <span
                                 className={`shrink-0 rounded border px-1.5 py-px text-[9px] font-semibold ${badge.cls}`}
                               >
                                 {badge.label}
                               </span>
                             </div>
-                            <div className="truncate text-[10px] text-white/45 font-mono" dir="ltr">
+                            <div className="truncate text-[10px] text-slate-500 font-mono" dir="ltr">
                               {vol.id}
                             </div>
                           </div>
@@ -2638,8 +2647,8 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                             disabled={isDeletingVolume || pending}
                             className={
                               isConfirming
-                                ? 'shrink-0 rounded-lg border border-rose-400 bg-rose-500/20 px-2.5 py-1.5 text-[11px] font-bold text-rose-300 animate-pulse'
-                                : 'shrink-0 rounded-lg border border-white/20 px-2 py-1.5 text-white/60 hover:border-rose-400/50 hover:text-rose-400 transition disabled:opacity-40'
+                                ? 'shrink-0 rounded-lg border border-rose-400/60 bg-rose-500/20 px-2.5 py-1.5 text-[11px] font-bold text-rose-200 transition'
+                                : 'shrink-0 rounded-lg border border-white/[0.12] px-2 py-1.5 text-slate-400 hover:border-rose-400/45 hover:text-rose-400 transition disabled:opacity-40'
                             }
                             title={
                               pending
@@ -2659,14 +2668,14 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                           </button>
                         </div>
 
-                        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] text-white/50 font-mono">
+                        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] text-slate-400 font-mono">
                           {vol.mountPath && (
                             <span dir="ltr">
                               {vol.mountPath}
                             </span>
                           )}
                           {typeof vol.sizeMB === 'number' && (
-                            <span dir="ltr">
+                            <span dir="ltr" className="tabular-nums">
                               {vol.currentSizeMB ?? 0}MB / {vol.sizeMB}MB
                             </span>
                           )}
@@ -2680,10 +2689,10 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
               </>
             )}
 
-            <div className="mt-4 flex justify-end border-t border-white/15 pt-3">
+            <div className="mt-4 flex justify-end border-t border-white/[0.08] pt-3">
               <button
                 onClick={() => setVolumeProjectId(null)}
-                className="rounded-xl border border-white/20 px-3.5 py-1.5 text-xs text-white/70 hover:text-white transition"
+                className="rounded-xl border border-white/[0.12] bg-white/[0.03] px-3.5 py-1.5 text-xs text-slate-300 hover:text-white transition"
               >
                 بستن
               </button>
@@ -2694,16 +2703,16 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
 
       {/* New Project Modal */}
       {isNewProjectModalOpen && (
-        <div className="fixed inset-0 z-[2000] flex items-center justify-center bg-black/80 p-3 backdrop-blur-md modal-backdrop-anim overflow-y-auto">
+        <div className="fixed inset-0 z-[2000] flex items-center justify-center bg-[#050811]/55 p-3 backdrop-blur-md modal-backdrop-anim overflow-y-auto">
           <div className="w-[92vw] max-w-md rounded-3xl glass-modal p-5 modal-content-anim">
-            <div className="flex items-center justify-between border-b border-white/15 pb-3 mb-4">
+            <div className="flex items-center justify-between border-b border-white/[0.08] pb-3 mb-4">
               <div className="flex items-center gap-2">
-                <FolderGit2 className="h-5 w-5 text-white" />
-                <h3 className="text-sm font-bold text-white">ایجاد پروژه جدید در Railway</h3>
+                <FolderGit2 className="h-5 w-5 text-sky-400" />
+                <h3 className="text-sm font-bold text-slate-100">ایجاد پروژه جدید در Railway</h3>
               </div>
               <button
                 onClick={() => setIsNewProjectModalOpen(false)}
-                className="rounded-xl border border-white/20 p-1.5 text-white/60 hover:text-white hover:bg-white/10 transition"
+                className="rounded-xl border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:bg-white/[0.08] transition"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -2712,8 +2721,8 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
             <form onSubmit={handleCreateProjectSubmit} className="space-y-3.5">
               {targetAccount?.projectLimit != null && (
                 <div className="flex items-center justify-between rounded-xl glass-well px-3 py-2 text-[11px]">
-                  <span className="text-white/65">سقف پروژه این پلن</span>
-                  <span className={`font-mono tabular-nums font-semibold ${atProjectLimit ? 'text-rose-400' : 'text-white'}`}>
+                  <span className="text-slate-400">سقف پروژه این پلن</span>
+                  <span className={`font-mono tabular-nums font-semibold ${atProjectLimit ? 'text-rose-400' : 'text-slate-100'}`}>
                     {liveProjectsCount} از {targetAccount.projectLimit}
                     {targetAccount.isTrialing ? ' (Trial)' : ''}
                   </span>
@@ -2738,7 +2747,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
               )}
 
               <div>
-                <label className="block text-xs font-medium text-white/80 mb-1">
+                <label className="block text-xs font-medium text-slate-300 mb-1">
                   نام پروژه <span className="text-rose-400">*</span>
                 </label>
                 <input
@@ -2752,7 +2761,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-white/80 mb-1">
+                <label className="block text-xs font-medium text-slate-300 mb-1">
                   توضیحات (اختیاری)
                 </label>
                 <input
@@ -2764,18 +2773,18 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                 />
               </div>
 
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-white/15">
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-white/[0.08]">
                 <button
                   type="button"
                   onClick={() => setIsNewProjectModalOpen(false)}
-                  className="rounded-xl border border-white/20 px-3.5 py-1.5 text-xs text-white/70 hover:text-white transition"
+                  className="rounded-xl border border-white/[0.12] bg-white/[0.03] px-3.5 py-1.5 text-xs text-slate-300 hover:text-white transition"
                 >
                   انصراف
                 </button>
                 <button
                   type="submit"
                   disabled={isCreatingProject || atProjectLimit}
-                  className="flex items-center gap-1.5 rounded-xl bg-white px-4 py-1.5 text-xs font-bold text-black hover:bg-white/90 transition disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="flex items-center gap-1.5 rounded-xl bg-slate-100 px-4 py-1.5 text-xs font-bold text-slate-950 hover:bg-white transition disabled:opacity-50 disabled:cursor-not-allowed btn-press"
                 >
                   {isCreatingProject ? (
                     <>
