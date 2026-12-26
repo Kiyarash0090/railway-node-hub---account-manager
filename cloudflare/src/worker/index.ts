@@ -888,7 +888,7 @@ export default {
     if (!path.startsWith('/api/')) return env.ASSETS.fetch(req);
     try {
       if (path === '/api/health') {
-        return json({ ok: true, version: 'v9-sync-volumes-logs', configured: configured(env) });
+        return json({ ok: true, version: 'v10-active-account-card', configured: configured(env) });
       }
       if (!configured(env)) return err('سرور هنوز کامل پیکربندی نشده است (سکرت‌ها تنظیم نشده‌اند)', 503);
 
