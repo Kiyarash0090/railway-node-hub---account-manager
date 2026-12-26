@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
-import { MoreHorizontal, Pin, Tag } from 'lucide-react';
+import React, { useRef, useState } from 'react';
+import { Check, Copy, MoreHorizontal, Pencil, Pin, Plus, Tag, Trash2, X } from 'lucide-react';
 import type { RailwayAccount } from '../types';
+import { useHubData, useHubUI } from '../context/HubContext';
 import { accountDotTone, CreditBar, StatusDot } from './glass';
-import { AccountActionsSheet } from './AccountActions';
+import { AccountActionsSheet, TagsDialog, renameAccountEverywhere } from './AccountActions';
 
 interface AccountCardProps {
   acc: RailwayAccount;
@@ -11,12 +12,25 @@ interface AccountCardProps {
   onOpen: (accId: string) => void;
 }
 
-/** Minimal glass account card: status dot, name, plan, credit + bar, and a
- *  quiet service-count line. The ⋯ button opens the same account actions
- *  sheet as the detail page (rename, copy token, convert, region, delete)
- *  without navigating into the account. */
+const stop = (e: React.SyntheticEvent) => e.stopPropagation();
+
+/** Minimal glass account card: status dot, name + rename/pin icons, plan,
+ *  credit + bar, service count, masked token with copy icon, tag chips with
+ *  an add-tag button, and a delete icon (two-step). The ⋯ button opens the
+ *  slim card menu (Trial→Free convert + default region only); the full
+ *  actions menu lives inside the account detail page, unchanged. */
 export const AccountCard = React.memo<AccountCardProps>(({ acc, serviceCount, idx = 0, onOpen }) => {
+  const { updateAccount, deleteAccount, addLog, sendCustomAlert } = useHubData();
+  const { setActiveAccountId, setActiveTab } = useHubUI();
   const [sheetOpen, setSheetOpen] = useState(false);
+  const [editingName, setEditingName] = useState(false);
+  const [nameDraft, setNameDraft] = useState(acc.name);
+  const [copied, setCopied] = useState(false);
+  const [tagsOpen, setTagsOpen] = useState(false);
+  const [tagDraft, setTagDraft] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const savingName = useRef(false);
+
   const depleted = acc.creditRemaining <= 0;
   const low = !depleted && acc.creditRemaining < 0.5;
   const trialLabel =
@@ -24,12 +38,66 @@ export const AccountCard = React.memo<AccountCardProps>(({ acc, serviceCount, id
       ? `Trial · ${acc.trialDaysRemaining} روز مانده`
       : acc.plan;
 
+  const saveName = () => {
+    if (savingName.current) return;
+    savingName.current = true;
+    setEditingName(false);
+    void renameAccountEverywhere(acc, nameDraft, { updateAccount, addLog, sendCustomAlert }).finally(
+      () => {
+        savingName.current = false;
+      }
+    );
+  };
+
+  const copyToken = async () => {
+    try {
+      await navigator.clipboard.writeText(acc.token);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = acc.token;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 2000);
+  };
+
+  const addTag = () => {
+    const t = tagDraft.trim();
+    if (!t) return;
+    const tags = acc.tags || [];
+    if (!tags.some((x) => x.toLowerCase() === t.toLowerCase())) {
+      updateAccount(acc.id, { tags: [...tags, t] });
+    }
+    setTagDraft('');
+  };
+
+  const handleDelete = () => {
+    deleteAccount(acc.id);
+    setActiveAccountId('');
+    setActiveTab('accounts');
+  };
+
+  const iconBtn =
+    'flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-slate-300/80 transition hover:bg-white/10 hover:text-white btn-press';
+
   return (
     <div
       role="button"
       tabIndex={0}
-      onClick={() => onOpen(acc.id)}
+      onClick={(e) => {
+        // Portal dialogs (tags/sheet) bubble React events to this card;
+        // only a click on the card surface itself navigates.
+        if ((e.target as HTMLElement).closest('button,input,[role="dialog"]')) return;
+        if (!editingName) onOpen(acc.id);
+      }}
       onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return;
+        if (editingName) return;
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
           onOpen(acc.id);
@@ -38,32 +106,72 @@ export const AccountCard = React.memo<AccountCardProps>(({ acc, serviceCount, id
       style={{ animationDelay: `${Math.min(idx * 40, 320)}ms` }}
       className="glass-lite glass-lite-hover item-enter w-full cursor-pointer rounded-[22px] p-4 text-right"
     >
-      <div className="flex items-center gap-2.5">
+      <div className="flex items-center gap-1.5">
         <StatusDot tone={accountDotTone(acc)} />
-        <span
-          className={`min-w-0 flex-1 truncate text-[14.5px] font-bold ${depleted ? 'text-rose-200' : 'text-slate-50'}`}
-        >
-          {acc.name}
-        </span>
-        {acc.pinned && (
-          <span
-            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-lime-400/15 text-lime-300"
-            title="سنجاق‌شده"
-            aria-label="سنجاق‌شده"
-          >
-            <Pin className="h-3.5 w-3.5" fill="currentColor" />
-          </span>
+        {editingName ? (
+          <input
+            autoFocus
+            value={nameDraft}
+            onChange={(e) => setNameDraft(e.target.value)}
+            onClick={stop}
+            onKeyDown={(e) => {
+              e.stopPropagation();
+              if (e.key === 'Enter') saveName();
+              if (e.key === 'Escape') setEditingName(false);
+            }}
+            onBlur={saveName}
+            placeholder="اسم اکانت"
+            aria-label="اسم اکانت"
+            className="min-w-0 flex-1 rounded-lg glass-input px-2 py-1 text-[13.5px] font-bold"
+          />
+        ) : (
+          <>
+            <span
+              className={`min-w-0 truncate text-[14.5px] font-bold ${depleted ? 'text-rose-200' : 'text-slate-50'}`}
+            >
+              {acc.name}
+            </span>
+            <button
+              type="button"
+              aria-label="تغییر نام اکانت"
+              title="تغییر نام اکانت"
+              onClick={(e) => {
+                stop(e);
+                setNameDraft(acc.name);
+                setEditingName(true);
+              }}
+              onKeyDown={stop}
+              className={iconBtn}
+            >
+              <Pencil className="h-3.5 w-3.5" />
+            </button>
+            <span className="flex-1" />
+          </>
         )}
+        <button
+          type="button"
+          aria-label={acc.pinned ? 'برداشتن سنجاق' : 'سنجاق کردن'}
+          title={acc.pinned ? 'برداشتن سنجاق' : 'سنجاق کردن'}
+          aria-pressed={Boolean(acc.pinned)}
+          onClick={(e) => {
+            stop(e);
+            updateAccount(acc.id, { pinned: !acc.pinned });
+          }}
+          onKeyDown={stop}
+          className={`${iconBtn} ${acc.pinned ? 'bg-lime-400/15 text-lime-300 hover:text-lime-200' : ''}`}
+        >
+          <Pin className="h-3.5 w-3.5" fill={acc.pinned ? 'currentColor' : 'none'} />
+        </button>
         <span className="chip-plan shrink-0">{trialLabel}</span>
         <button
           type="button"
           aria-label="گزینه‌های اکانت"
           title="گزینه‌های اکانت"
           onClick={(e) => {
-            e.stopPropagation();
+            stop(e);
             setSheetOpen(true);
           }}
-          onKeyDown={(e) => e.stopPropagation()}
+          onKeyDown={stop}
           className="btn-glass flex h-8 w-8 shrink-0 items-center justify-center rounded-full btn-press"
         >
           <MoreHorizontal className="h-4 w-4" />
@@ -95,20 +203,116 @@ export const AccountCard = React.memo<AccountCardProps>(({ acc, serviceCount, id
         ) : null}
       </div>
 
-      {acc.tags && acc.tags.length > 0 && (
-        <div className="mt-2.5 flex flex-wrap items-center gap-1.5" title={acc.tags.join('، ')}>
-          {acc.tags.slice(0, 4).map((t) => (
-            <span key={t} className="chip-tag">
-              <Tag className="h-3 w-3 shrink-0 opacity-80" />
-              <span>{t}</span>
-            </span>
-          ))}
-          {acc.tags.length > 4 && (
-            <span className="chip-tag chip-tag-more tabular-nums">+{acc.tags.length - 4}</span>
-          )}
-        </div>
+      {/* Masked token + copy, delete at the end of the row */}
+      <div className="mt-1.5 flex items-center gap-1 text-[11px] text-slate-400">
+        <span className="font-mono" dir="ltr">
+          {acc.token.substring(0, 8)}••••
+        </span>
+        <button
+          type="button"
+          aria-label="کپی توکن API"
+          title="کپی توکن API"
+          onClick={(e) => {
+            stop(e);
+            void copyToken();
+          }}
+          onKeyDown={stop}
+          className={iconBtn}
+        >
+          {copied ? <Check className="h-3.5 w-3.5 text-lime-300" /> : <Copy className="h-3.5 w-3.5" />}
+        </button>
+        {copied && <span className="font-medium text-lime-300">کپی شد</span>}
+        <span className="flex-1" />
+        {confirmDelete ? (
+          <span className="flex items-center gap-1.5" onClick={stop}>
+            <span className="font-medium text-rose-300">حذف اکانت از پنل؟</span>
+            <button
+              type="button"
+              onClick={(e) => {
+                stop(e);
+                handleDelete();
+              }}
+              onKeyDown={stop}
+              className="rounded-full bg-rose-500/20 px-2.5 py-1 text-[11px] font-bold text-rose-200 transition hover:bg-rose-500/30 btn-press"
+            >
+              تأیید حذف
+            </button>
+            <button
+              type="button"
+              aria-label="انصراف از حذف"
+              title="انصراف"
+              onClick={(e) => {
+                stop(e);
+                setConfirmDelete(false);
+              }}
+              onKeyDown={stop}
+              className={iconBtn}
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </span>
+        ) : (
+          <button
+            type="button"
+            aria-label="حذف اکانت از پنل"
+            title="حذف اکانت از پنل"
+            onClick={(e) => {
+              stop(e);
+              setConfirmDelete(true);
+              window.setTimeout(() => setConfirmDelete(false), 5000);
+            }}
+            onKeyDown={stop}
+            className={`${iconBtn} hover:bg-rose-500/15 hover:text-rose-300`}
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+          </button>
+        )}
+      </div>
+
+      {/* Tags + add-tag button (always visible, even with no tags) */}
+      <div
+        className="mt-2 flex flex-wrap items-center gap-1.5"
+        title={acc.tags && acc.tags.length > 0 ? acc.tags.join('، ') : undefined}
+      >
+        {(acc.tags || []).slice(0, 4).map((t) => (
+          <span key={t} className="chip-tag">
+            <Tag className="h-3 w-3 shrink-0 opacity-80" />
+            <span>{t}</span>
+          </span>
+        ))}
+        {acc.tags && acc.tags.length > 4 && (
+          <span className="chip-tag chip-tag-more tabular-nums">+{acc.tags.length - 4}</span>
+        )}
+        <button
+          type="button"
+          aria-label="افزودن تگ جدید"
+          title="افزودن تگ جدید"
+          onClick={(e) => {
+            stop(e);
+            setTagDraft('');
+            setTagsOpen(true);
+          }}
+          onKeyDown={stop}
+          className="inline-flex items-center gap-0.5 rounded-full border border-dashed border-white/[0.2] px-2 py-0.5 text-[11px] text-slate-300 transition hover:border-lime-300/50 hover:text-lime-200 btn-press"
+        >
+          <Plus className="h-3 w-3" />
+          تگ
+        </button>
+      </div>
+
+      {sheetOpen && (
+        <AccountActionsSheet acc={acc} variant="card" onClose={() => setSheetOpen(false)} />
       )}
-      {sheetOpen && <AccountActionsSheet acc={acc} onClose={() => setSheetOpen(false)} />}
+      {tagsOpen && (
+        <TagsDialog
+          acc={acc}
+          draft={tagDraft}
+          setDraft={setTagDraft}
+          onAdd={addTag}
+          onRemove={(t) => updateAccount(acc.id, { tags: (acc.tags || []).filter((x) => x !== t) })}
+          onClose={() => setTagsOpen(false)}
+        />
+      )}
     </div>
   );
 });

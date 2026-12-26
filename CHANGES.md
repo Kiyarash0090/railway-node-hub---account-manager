@@ -1,3 +1,23 @@
+# Railway Node Hub — Account actions on the card
+
+- Accounts-tab cards now carry the frequent actions as icons on the card
+  itself: pencil next to the name (inline rename, hub + Railway workspace
+  as before), pin toggle (filled olive when pinned), masked token line
+  with a copy icon («کپی شد» feedback, full token never shown), a
+  «+ تگ» button in the tag row (also when the account has no tags,
+  opens the existing tags dialog), and a trash icon with an inline
+  two-step delete confirmation.
+- The card ⋯ menu is slim now: only «تبدیل به Free» (Trial accounts)
+  and «تغییر ریجن پیش‌فرض» remain; «مصرف منابع» was removed from the
+  card menu (resource usage stays inside the account page).
+- The ⋯ menu inside account detail is unchanged (full menu incl.
+  rename, copy token, tags, pin, resource usage, delete) via a
+  `variant` prop on the shared sheet (`detail` default, `card` slim).
+- Card click still opens the account; icon/dialog interactions do not
+  navigate (portal dialog events no longer bubble into card open).
+
+---
+
 # Railway Node Hub — Account pinning
 
 - Accounts can be pinned («سنجاق کردن» / «برداشتن سنجاق» in the card ⋯

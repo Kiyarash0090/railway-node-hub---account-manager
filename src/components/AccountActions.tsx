@@ -68,7 +68,12 @@ export const AccountActionsSheet: React.FC<{
   acc: RailwayAccount;
   onClose: () => void;
   onRenameInline?: () => void;
-}> = ({ acc, onClose, onRenameInline }) => {
+  /** 'detail' (default): full menu inside the account page — unchanged.
+   *  'card': slim menu from the accounts-list card; rename/pin/copy-token/
+   *  tags/delete live as icons on the card itself and resource usage is
+   *  not offered here, so only convert + region remain. */
+  variant?: 'detail' | 'card';
+}> = ({ acc, onClose, onRenameInline, variant = 'detail' }) => {
   const { deleteAccount, refreshAccountBalances, updateAccount, addLog, sendCustomAlert } =
     useHubData();
   const { setActiveAccountId, setActiveTab } = useHubUI();
@@ -243,6 +248,32 @@ export const AccountActionsSheet: React.FC<{
     );
   }
 
+  if (variant === 'card') {
+    return (
+      <ActionSheet
+        title={acc.name}
+        onClose={onClose}
+        items={[
+          ...(/trial/i.test(acc.plan)
+            ? [
+                {
+                  label: converting
+                    ? 'در حال تبدیل…'
+                    : confirmConvert
+                      ? 'تأیید تبدیل به Free؟'
+                      : 'تبدیل به Free',
+                  disabled: converting,
+                  keepOpen: true,
+                  onClick: () => void handleConvertToFree(),
+                },
+              ]
+            : []),
+          { label: 'تغییر ریجن پیش‌فرض', keepOpen: true, onClick: () => setRegionOpen(true) },
+        ]}
+      />
+    );
+  }
+
   return (
     <ActionSheet
       title={acc.name}
@@ -365,7 +396,7 @@ const RenameDialog: React.FC<{
   );
 };
 
-const TagsDialog: React.FC<{
+export const TagsDialog: React.FC<{
   acc: RailwayAccount;
   draft: string;
   setDraft: (v: string) => void;
