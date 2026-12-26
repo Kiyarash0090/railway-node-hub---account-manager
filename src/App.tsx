@@ -51,11 +51,11 @@ const AppContent: React.FC = () => {
   }, []);
 
   // Presence heartbeat: while the app is open and visible, tell the server
-  // every 30s so bot polling + budget monitor keep running. When the app
-  // closes (or stays hidden), heartbeats stop and the server suspends all
-  // background activity after a short grace period, letting Railway
-  // Serverless sleep the service. Authenticated API traffic also counts
-  // as presence server-side; this covers idle reading with no sync.
+  // every 30s so periodic data refreshing (budget monitor) keeps running.
+  // The bots poll always regardless. When the app closes (or stays
+  // hidden) for 5 minutes, the server puts data refreshing to sleep.
+  // Authenticated API traffic also counts as presence server-side; this
+  // covers idle reading with no sync.
   useEffect(() => {
     const beat = () => {
       if (document.visibilityState !== 'visible') return;

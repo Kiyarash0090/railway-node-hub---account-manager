@@ -183,6 +183,10 @@ export function startMonitor(): void {
   tick().catch((err) => console.error('[monitor] initial tick failed', err));
 }
 
+export function isMonitorRunning(): boolean {
+  return monitorTimer !== null;
+}
+
 export function stopMonitor(): void {
   if (monitorTimer) {
     clearInterval(monitorTimer);

@@ -14,7 +14,7 @@ import { randomBytes } from 'node:crypto';
 import { setInternalBotSecret, getInternalBotSecret } from '../auth';
 import { readBotSettings } from '../stateStore';
 import { runPollingLoop, sendNotification } from './router';
-import { startMonitor, stopMonitor } from './monitor';
+import { startMonitor, stopMonitor, isMonitorRunning } from './monitor';
 import { setBotPort } from './railway';
 import type { TelegramConfig } from '../../types';
 
@@ -29,22 +29,23 @@ let pollLoopGeneration = 0;
 /** Serializes start/stop/restart so they can never overlap. */
 let lifecycleChain: Promise<void> = Promise.resolve();
 
-/** Idle suspension: background activity (bot long-polling + budget monitor)
- *  runs only while a client is present in the app. The client heartbeats
- *  while open/visible and authenticated API requests count as presence;
- *  once presence goes stale past the grace period everything is stopped,
- *  so the process emits zero outbound traffic and Railway Serverless can
- *  sleep the service (no compute charges while slept). Trade-off, by
- *  design: bot replies and budget alerts only happen while the app is
- *  open or was open within the grace period. On boot nothing starts
- *  until the first presence arrives (a Railway sleep wake-up request is
- *  followed by the client's heartbeat/API calls, which resume it). */
+/** Idle data-refresh suspension: the Telegram/Bale bots, when enabled in
+ *  the panel, poll ALWAYS (boot included, presence or not) so they stay
+ *  responsive. Only periodic data refreshing — the budget monitor's
+ *  account sync — sleeps: it runs while a client is present in the app
+ *  (heartbeat every 30s while open/visible; authenticated browser API
+ *  requests also count) and stops after 5 minutes without presence.
+ *  Bot commands do not count as presence and do not resume the monitor;
+ *  their own on-demand fetches still work. Consequence: always-on
+ *  polling emits outbound traffic forever, so Railway Serverless will
+ *  NOT sleep this service — what stops is the monitor's sync call
+ *  volume, not compute. At boot the monitor waits for first presence. */
 const IDLE_GRACE_MS = (() => {
   const sec = Number(process.env.HUB_IDLE_SUSPEND_SECONDS);
-  return Number.isFinite(sec) && sec >= 1 ? sec * 1000 : 120_000;
+  return Number.isFinite(sec) && sec >= 1 ? sec * 1000 : 300_000;
 })();
 let lastPresenceAt = 0;
-let backgroundSuspended = true;
+let dataRefreshSuspended = true;
 let idleChecker: ReturnType<typeof setInterval> | null = null;
 
 function presenceFresh(): boolean {
@@ -54,12 +55,16 @@ function presenceFresh(): boolean {
 export function getIdleStatus(): {
   suspended: boolean;
   botRunning: boolean;
+  monitorRunning: boolean;
   lastPresenceAt: number | null;
   graceSeconds: number;
 } {
   return {
-    suspended: backgroundSuspended,
+    // suspended = periodic data refresh (budget monitor) is asleep.
+    // It says nothing about the bots, which poll regardless.
+    suspended: dataRefreshSuspended,
     botRunning: active !== null,
+    monitorRunning: isMonitorRunning(),
     lastPresenceAt: lastPresenceAt || null,
     graceSeconds: Math.round(IDLE_GRACE_MS / 1000),
   };
@@ -122,10 +127,6 @@ async function startBotLocked(): Promise<boolean> {
 
   active = { generation, controller, loops };
 
-  if (cfg.monitorEnabled) {
-    startMonitor();
-  }
-
   console.log('[bot] started', { telegram: hasTelegram, bale: hasBale });
   return true;
 }
@@ -144,12 +145,13 @@ async function stopBotLocked(): Promise<void> {
   console.log('[bot] stopped');
 }
 
-/** Start polling loops (if configured) plus the monitor. The monitor also
- *  runs when both platform loops are toggled off but a platform is
- *  configured (monitor syncs keep account state fresh; alerts respect the
- *  platform toggles) — same semantics the config-save restart always had. */
-async function ensureBackgroundLocked(): Promise<void> {
-  await startBotLocked();
+/** Start the budget monitor if configured AND a client is present.
+ *  The monitor also runs when both platform loops are toggled off but a
+ *  platform is configured (monitor syncs keep account state fresh;
+ *  alerts respect the platform toggles) — same semantics the config-save
+ *  restart always had. Presence is the only new gate. */
+function startMonitorIfPresent(): void {
+  if (!presenceFresh()) return;
   const cfg = readBotSettings();
   const hasAnyPlatform =
     (!!cfg?.telegramBotToken && !!cfg?.telegramChatId) ||
@@ -159,44 +161,41 @@ async function ensureBackgroundLocked(): Promise<void> {
   }
 }
 
-/** Record client presence; resumes background activity if it was
+/** Record client presence; resumes data refreshing if it was
  *  idle-suspended. Called from the authenticated-API middleware and the
- *  client heartbeat — never for internal bot loopback calls or health
- *  checks, which must not keep the service awake. */
+ *  client heartbeat — never for internal bot loopback calls, health
+ *  checks, or bot commands. */
 export function notePresence(): void {
   lastPresenceAt = Date.now();
-  if (backgroundSuspended) {
-    backgroundSuspended = false;
-    console.log('[idle] client present — resuming bot/monitor');
-    void enqueueLifecycle(ensureBackgroundLocked);
+  if (dataRefreshSuspended) {
+    dataRefreshSuspended = false;
+    console.log('[idle] client present — resuming data refresh (monitor)');
+    startMonitorIfPresent();
   }
 }
 
-/** Start the idle checker. In-process timer only: no outbound traffic, no
- *  state writes, unref'd so it never keeps the process alive by itself. */
+/** Start the idle checker. In-process timer only: no outbound traffic,
+ *  no state writes, unref'd so it never keeps the process alive. It
+ *  stops only the monitor; bot polling is never suspended. A monitor
+ *  tick already running finishes, but no further ticks are scheduled. */
 export function initIdleSuspension(): void {
   if (idleChecker) return;
   idleChecker = setInterval(() => {
-    if (!backgroundSuspended && !presenceFresh()) {
-      backgroundSuspended = true;
+    if (!dataRefreshSuspended && !presenceFresh()) {
+      dataRefreshSuspended = true;
       console.log(
-        `[idle] no client for ${Math.round(IDLE_GRACE_MS / 1000)}s — suspending bot/monitor`
+        `[idle] no client for ${Math.round(IDLE_GRACE_MS / 1000)}s — data refresh (monitor) sleeping; bots keep polling`
       );
-      // stopBotLocked aborts the long-polls and awaits any in-flight
-      // dispatch (e.g. a deploy wait) before the loops exit, so nothing
-      // is killed mid-operation; a monitor tick already running finishes
-      // but no further ticks are scheduled.
-      void enqueueLifecycle(stopBotLocked);
+      stopMonitor();
     }
   }, 5_000);
   idleChecker.unref?.();
 }
 
-/** Start the bot (dual polling loops + monitor) if config is valid and a
- *  client is present. With no presence (e.g. at boot) nothing starts;
- *  the first heartbeat/API request resumes it via notePresence. */
+/** Start the bot polling loops if enabled in the panel. Always-on:
+ *  no presence required, including at boot. The monitor is separate
+ *  and presence-gated (see notePresence/startMonitorIfPresent). */
 export function startBot(): boolean {
-  if (!presenceFresh()) return false;
   const cfg = readBotSettings();
   const hasTelegram = !!cfg?.telegramBotToken && !!cfg?.telegramChatId && cfg?.telegramEnabled !== false;
   const hasBale = !!cfg?.baleBotToken && !!cfg?.baleChatId && cfg?.baleEnabled !== false;
@@ -214,14 +213,14 @@ export function stopBot(): Promise<void> {
 
 /** Restart after a config change: stop (awaited) then start with fresh
  *  config, as one serialized operation. Fire-and-forget for callers.
- *  While idle-suspended it only stops: the new config is read fresh when
- *  presence resumes the background activity. */
+ *  Polling restarts unconditionally (if still enabled); the monitor
+ *  restarts only if a client is present — otherwise the new config
+ *  applies when presence resumes data refreshing. */
 export function restartBot(): void {
   void enqueueLifecycle(async () => {
     await stopBotLocked();
-    if (!backgroundSuspended) {
-      await ensureBackgroundLocked();
-    }
+    await startBotLocked();
+    startMonitorIfPresent();
   });
 }
 
