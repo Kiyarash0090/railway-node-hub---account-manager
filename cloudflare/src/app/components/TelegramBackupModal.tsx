@@ -464,6 +464,7 @@ export const TelegramBackupModal: React.FC<TelegramBackupModalProps> = ({ isOpen
                   ? ` · آخرین تحویل فوری: ${new Date(botStatus.bale.lastWebhookAt).toLocaleTimeString('fa-IR')}` : ''}
                 {botStatus.bale.lastDrainAt
                   ? ` · آخرین تخلیه کرون: ${new Date(botStatus.bale.lastDrainAt).toLocaleTimeString('fa-IR')}` : ''}
+                {' · صف تحویل هر ۳ ثانیه چک می‌شود؛ اگر تحویل بله گیر کند پیام ظرف چند ثانیه تخلیه و جواب داده می‌شود.'}
               </p>
             )}
           </div>

@@ -21,6 +21,7 @@ import { botApi, botErrorFa, downloadBotFile, sendDocument } from './botapi.ts';
 import {
   handleBotUpdate, ensureBaleWebhook, deleteBaleWebhook, drainBalePending,
   handleBaleWebhookUpdate, resetBaleUpdateClaim, pruneBaleSeen,
+  claimBaleUpdate, baleFastLoop, acquireBaleLoopLease,
   getBaleWebhookHealth, markBaleWebhookDelivery, type BotDeps,
 } from './bot.ts';
 import { runMonitor, drainNotificationQueue } from './monitor.ts';
@@ -852,28 +853,43 @@ async function handleBaleWebhook(
   }
   const update = await readJson(req).catch(() => null);
   if (update) {
-    // Ack fast; dedup claim + command routing run in waitUntil.
+    // Claim the update id BEFORE acking (one D1 insert, a few ms) so
+    // a Bale redelivery can never double-reply, then ack immediately
+    // and route the command in waitUntil. A slow ack is what makes
+    // Bale back off delivery in the first place.
     const updateId = Number(update?.update_id) || 0;
-    ctx.waitUntil(markBaleWebhookDelivery(env)
-      .then(() => handleBaleWebhookUpdate(env, cfg, update, botDeps(env)))
-      .then((processed) => console.log('bale webhook update',
-        JSON.stringify({ updateId, processed })))
-      .catch((e) => console.error('bale webhook failed',
-        e instanceof Error ? e.message : String(e))));
+    const claimed = updateId
+      ? await claimBaleUpdate(env, cfg, updateId).catch(() => true)
+      : true;
+    if (claimed) {
+      ctx.waitUntil(markBaleWebhookDelivery(env)
+        .then(() => handleBaleWebhookUpdate(env, cfg, update, botDeps(env),
+          { preClaimed: true }))
+        .then((processed) => console.log('bale webhook update',
+          JSON.stringify({ updateId, processed })))
+        .catch((e) => console.error('bale webhook failed',
+          e instanceof Error ? e.message : String(e))));
+    }
   }
   return json({ ok: true });
 }
 
-async function handleTelegramWebhook(req: Request, env: Env): Promise<Response> {
+async function handleTelegramWebhook(
+  req: Request, env: Env, ctx: ExecutionContext,
+): Promise<Response> {
   const cfg = await getBotConfig(env);
   const secret = req.headers.get('x-telegram-bot-api-secret-token') || '';
   if (!cfg.cfTelegramEnabled || !cfg.cfWebhookSecret || secret !== cfg.cfWebhookSecret) {
     return err('مجاز نیست', 401);
   }
-  const update = await readJson(req);
+  const update = await readJson(req).catch(() => null);
   if (update) {
-    await handleBotUpdate(env, cfg, 'telegram', update, botDeps(env))
-      .catch((e) => console.error('webhook failed', e instanceof Error ? e.message : String(e)));
+    // Ack first, process in waitUntil (same as Bale): command
+    // routing can take seconds of Railway fetches, and Telegram
+    // retries deliveries that ack slowly.
+    ctx.waitUntil(handleBotUpdate(env, cfg, 'telegram', update, botDeps(env))
+      .catch((e) => console.error('webhook failed',
+        e instanceof Error ? e.message : String(e))));
   }
   return json({ ok: true });
 }
@@ -968,12 +984,12 @@ export default {
     if (!path.startsWith('/api/')) return env.ASSETS.fetch(req);
     try {
       if (path === '/api/health') {
-        return json({ ok: true, version: 'v15-bale-webhook-guard', configured: configured(env) });
+        return json({ ok: true, version: 'v16-bale-fast-loop', configured: configured(env) });
       }
       if (!configured(env)) return err('سرور هنوز کامل پیکربندی نشده است (سکرت‌ها تنظیم نشده‌اند)', 503);
 
       if (path === '/api/bot/telegram/webhook' && req.method === 'POST') {
-        return handleTelegramWebhook(req, env);
+        return handleTelegramWebhook(req, env, ctx);
       }
       const baleHook = path.match(/^\/api\/bot\/bale\/webhook\/([a-f0-9]+)$/);
       if (baleHook && req.method === 'POST') {
@@ -1097,25 +1113,58 @@ export default {
     }
   },
 
-  // Minute cron, subrequest budget (free plan: 50/execution, D1 counts):
-  //   sync batch      5 accounts ≈ 30
-  //   monitor eval    ~4 D1 (accounts+cache+state reads, 1 write batch)
-  //   notification    drain ≤4 sends
-  //   bale webhook    self-heal check at most every 5min (1-3 calls);
-  //                   replies are webhook-driven (separate execution)
-  //   auto-stop       ≤3 stops, only behind its gate
-  // Worst case ≈ 41. Both bots are webhook-driven now.
-  async scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
+  // Minute cron (Cloudflare cron cannot fire more often), subrequest
+  // budget (free plan: 50/execution, D1 counts). While the Bale gate
+  // is ON the invocation also runs an in-minute fast loop probing
+  // Bale's delivery queue every ~3s (sleeping is not CPU), so a
+  // wedged webhook is drained within seconds even with the panel
+  // closed. Budget accounting (typical / worst):
+  //   config read + loop lease          3
+  //   bale initial drain check          1 (drain itself ~10, rare)
+  //   sync batch 3 accounts (bale on)   ~17 / 20   (5 accounts ≈ 30
+  //                                     when bale off, no loop)
+  //   monitor eval (every interval)     0 / ~7
+  //   notification drain                1 / ~9
+  //   fast-loop probes                  1 each, budget-capped,
+  //                                     12 kept in reserve for a drain
+  // Cap 48 of 50. Sync rotation with bale on: 39 accounts / 3 per
+  // minute ≈ 13-minute full cycle (was ~8); the active account
+  // still syncs on open/switch, so only inactive freshness widens.
+  async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
     if (!configured(env)) return;
     ctx.waitUntil((async () => {
+      const deadlineMs = event.scheduledTime + 54_000;
+      const budget = { spent: 0, cap: 48, reserve: 12 };
+      const counter = { calls: 0 };
+      const deps = { ...botDeps(env), counter };
       const cfg = await getBotConfig(env).catch(() => null);
-      const { results } = await syncBatch(env, undefined, 5);
+      budget.spent += 1;
+      const baleOn = Boolean(cfg?.cfBaleEnabled && cfg.baleBotToken
+        && cfg.cfPanelOrigin);
+      let loopLease = false;
+      if (baleOn && cfg) {
+        loopLease = await acquireBaleLoopLease(env, 58_000);
+        budget.spent += 1;
+        // Answer anything already stuck before the slower sync work.
+        const before = counter.calls;
+        const bale = await drainBalePending(env, cfg, cfg.cfPanelOrigin, deps)
+          .catch((e) => ({
+            pending: 0, processed: 0, conflict: false, error: String(e),
+          }));
+        budget.spent += (counter.calls - before)
+          + (bale.processed || bale.conflict ? 2 + 2 * bale.processed : 0);
+        if (bale.pending || bale.error || bale.conflict) {
+          console.log('cron bale drain', JSON.stringify(bale));
+        }
+      }
+      const { results } = await syncBatch(env, undefined, baleOn ? 3 : 5);
+      budget.spent += 2 + results.reduce(
+        (sum, r) => sum + 3 + r.upstreamCalls, 0);
       if (results.length) {
         console.log('cron sync', results.map((r) =>
           `${r.id.slice(0, 8)}:${r.ok ? 'ok' : r.skipped ? 'skip' : 'err'}(${r.upstreamCalls})`).join(' '));
       }
       if (!cfg) return;
-      const counter = { calls: 0 };
       const monitor = await runMonitor(env, cfg, {
         counter,
         stopService: async (c) => {
@@ -1130,32 +1179,52 @@ export default {
         return null;
       });
       if (monitor?.evaluated) {
+        budget.spent += 5;
         const fresh = await getBotConfig(env).catch(() => cfg);
+        budget.spent += 1;
         fresh.cfMonitorLastEvalAt = Date.now();
         Object.assign(cfg, fresh);
         await saveBotConfig(env, cfg).catch(() => undefined);
+        budget.spent += 1;
         console.log('cron monitor', JSON.stringify({
           alerts: monitor.alerts, queued: monitor.queued,
           autoStopped: monitor.autoStopped, errors: monitor.autoStopErrors,
         }));
       }
-      const drained = await drainNotificationQueue(env, cfg, 4, { counter })
-        .catch(() => ({ sent: 0, dropped: 0, failed: 0 }));
-      if (drained.sent || drained.failed) {
-        console.log('cron notifications', JSON.stringify(drained));
+      // Notifications are only queued by a monitor evaluation; drain
+      // then, plus a 5-minute sweep for failed-send retries. Skipping
+      // the empty-queue SELECT most minutes buys fast-loop probes.
+      const cronMinute = new Date(event.scheduledTime).getUTCMinutes();
+      if (monitor?.evaluated || cronMinute % 5 === 0) {
+        const notifBefore = counter.calls;
+        const drained = await drainNotificationQueue(env, cfg, 4, { counter })
+          .catch(() => ({ sent: 0, dropped: 0, failed: 0 }));
+        budget.spent += 1 + (counter.calls - notifBefore)
+          + drained.sent + drained.failed;
+        if (drained.sent || drained.failed) {
+          console.log('cron notifications', JSON.stringify(drained));
+        }
       }
-      await pruneBaleSeen(env);
-      const baleCfg = await getBotConfig(env).catch(() => cfg);
-      if (baleCfg.cfBaleEnabled && baleCfg.baleBotToken && baleCfg.cfPanelOrigin) {
-        // Webhook is the instant path; the cron drains any queue Bale
-        // failed to deliver (see drainBalePending) and self-heals the
-        // webhook registration.
-        const bale = await drainBalePending(env, baleCfg,
-          baleCfg.cfPanelOrigin, botDeps(env)).catch((e) => ({
-            pending: 0, processed: 0, conflict: false, error: String(e),
+      // Seen-row pruning is housekeeping; hourly is plenty.
+      if (new Date(event.scheduledTime).getUTCMinutes() === 0) {
+        await pruneBaleSeen(env);
+        budget.spent += 1;
+      }
+      if (baleOn && loopLease && Date.now() < deadlineMs - 3000) {
+        const loop = await baleFastLoop(env, cfg, cfg.cfPanelOrigin, deps, {
+          deadlineMs,
+          intervalMs: 3000,
+          budget,
+          refreshCfg: () => getBotConfig(env),
+        }).catch((e) => {
+          console.error('cron bale loop failed',
+            e instanceof Error ? e.message : String(e));
+          return null;
+        });
+        if (loop) {
+          console.log('cron bale loop', JSON.stringify({
+            ...loop, spent: budget.spent,
           }));
-        if (bale.pending || bale.error || bale.conflict) {
-          console.log('cron bale drain', JSON.stringify(bale));
         }
       }
     })().catch((e) =>

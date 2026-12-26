@@ -1279,6 +1279,42 @@ async function registerBaleWebhook(
   return { ok: false, info: null, error: lastError };
 }
 
+export interface BaleQueueCheck {
+  pending: number;
+  conflict: boolean;
+  lastError: string;
+  info: any;
+  error?: string;
+}
+
+/** One getWebhookInfo probe (1 subrequest): is Bale's delivery queue
+ *  wedged (pending > 0) or was the registration removed/replaced by
+ *  another instance with the same token (conflict)? */
+export async function checkBaleQueue(
+  cfg: BotConfig, origin: string,
+  deps: Pick<BotDeps, 'fetchFn' | 'counter'> = {},
+): Promise<BaleQueueCheck> {
+  const opts = { fetchFn: deps.fetchFn, counter: deps.counter };
+  let info: any = null;
+  try {
+    info = await botApi<any>('bale', cfg.baleBotToken, 'getWebhookInfo', {}, opts);
+  } catch (e) {
+    return {
+      pending: 0, conflict: false, lastError: '', info: null,
+      error: botErrorFa(e, 'bale'),
+    };
+  }
+  const url = baleWebhookUrl(origin || cfg.cfPanelOrigin, cfg.cfBaleWebhookSecret);
+  return {
+    pending: typeof info?.pending_update_count === 'number'
+      ? info.pending_update_count : 0,
+    conflict: info?.url !== url,
+    lastError: typeof info?.last_error_message === 'string'
+      ? info.last_error_message.slice(0, 200) : '',
+    info,
+  };
+}
+
 /** Hybrid delivery safety net, run from the minute cron.
  *  Every run asks Bale for getWebhookInfo and compares the URL:
  *  - URL missing/changed (another instance with the same token
@@ -1287,35 +1323,43 @@ async function registerBaleWebhook(
  *  - URL correct but updates pending (Bale delivery wedged, observed
  *    live 2026-12-26): briefly delete the webhook, drain the queue
  *    with getUpdates (dedup makes redelivery harmless), process,
- *    re-register and verify. Webhook stays the instant path; this
- *    bounds worst-case reply delay to ~1 minute. */
+ *    re-register and verify. Webhook stays the instant path; the
+ *    cron's in-minute fast loop (baleFastLoop) bounds the wedged
+ *    case to a few seconds instead of ~1 minute. */
 export async function drainBalePending(
   env: ConfigEnv, cfg: BotConfig, origin: string,
-  deps: BotDeps,
+  deps: BotDeps, preChecked?: BaleQueueCheck,
 ): Promise<{ pending: number; processed: number; conflict?: boolean; error?: string }> {
   const opts = { fetchFn: deps.fetchFn, counter: deps.counter };
-  const ensured = await ensureBaleWebhook(env, cfg, origin, deps);
-  if (!ensured.ok) return { pending: 0, processed: 0, error: ensured.error };
-  // ensure() skips its check for 5min when healthy; registration can
-  // be deleted and delivery can wedge inside that window, so always
-  // ask Bale directly here — this is the every-minute check.
-  let info: any = null;
-  try {
-    info = await botApi<any>('bale', cfg.baleBotToken, 'getWebhookInfo', {}, opts);
-  } catch (e) {
-    return { pending: 0, processed: 0, error: botErrorFa(e, 'bale') };
+  let chk = preChecked;
+  if (!chk || !cfg.cfBaleWebhookSecret) {
+    const ensured = await ensureBaleWebhook(env, cfg, origin, deps);
+    if (!ensured.ok) return { pending: 0, processed: 0, error: ensured.error };
+    // ensure() skips its check for 5min when healthy; registration can
+    // be deleted and delivery can wedge inside that window, so always
+    // ask Bale directly here — this is the every-minute check.
+    chk = await checkBaleQueue(cfg, origin, deps);
+    if (chk.error) return { pending: 0, processed: 0, error: chk.error };
   }
   const url = baleWebhookUrl(origin || cfg.cfPanelOrigin, cfg.cfBaleWebhookSecret);
-  const pending = typeof info?.pending_update_count === 'number'
-    ? info.pending_update_count : 0;
-  const conflict = info?.url !== url;
+  const pending = chk.pending;
+  const conflict = chk.conflict;
+  const changed = cfg.cfBaleWebhookPending !== pending
+    || cfg.cfBaleWebhookLastError !== chk.lastError
+    || !cfg.cfBaleWebhookOk;
   cfg.cfBaleWebhookPending = pending;
-  cfg.cfBaleWebhookLastError = typeof info?.last_error_message === 'string'
-    ? info.last_error_message.slice(0, 200) : '';
+  cfg.cfBaleWebhookLastError = chk.lastError;
   if (!pending && !conflict) {
+    const prevCheckedAt = cfg.cfBaleWebhookCheckedAt || 0;
     cfg.cfBaleWebhookCheckedAt = Date.now();
     cfg.cfBaleWebhookOk = true;
-    await saveBotConfig(env, cfg).catch(() => undefined);
+    // Healthy and unchanged: skip the config write (the fast loop
+    // probes every few seconds; a D1 write per probe would eat the
+    // subrequest budget). Persist at least every 5 minutes so the
+    // Settings freshness display stays honest.
+    if (changed || Date.now() - prevCheckedAt > 5 * 60_000) {
+      await saveBotConfig(env, cfg).catch(() => undefined);
+    }
     return { pending: 0, processed: 0 };
   }
   if (conflict) {
@@ -1373,6 +1417,121 @@ export async function drainBalePending(
   };
 }
 
+/** Subrequest budget for one cron invocation (free plan: 50 total,
+ *  D1 included). `spent` is the caller's running estimate; the loop
+ *  never spends the `reserve` kept for one queue drain + reply. */
+export interface BaleLoopBudget {
+  spent: number;
+  cap: number;
+  reserve: number;
+}
+
+export interface BaleFastLoopResult {
+  checks: number;
+  drains: number;
+  processed: number;
+  stopped: 'deadline' | 'budget' | 'gate-off';
+}
+
+/** In-minute fast loop: Cloudflare cron cannot fire more often than
+ *  once a minute, but one invocation may wait (sleeping is not CPU),
+ *  so after the essential cron work this probes Bale's delivery
+ *  queue every ~3s until just before the next cron tick and drains
+ *  immediately if delivery wedged. That turns the wedged-webhook
+ *  reply delay from up to ~1 minute into a few seconds, panel open
+ *  or closed. Each probe is 1 subrequest; the budget guard keeps
+ *  the whole invocation safely under the 50 cap and always leaves
+ *  room for one drain. */
+export async function baleFastLoop(
+  env: ConfigEnv, cfg: BotConfig, origin: string, deps: BotDeps,
+  opts: {
+    deadlineMs: number;
+    intervalMs?: number;
+    budget: BaleLoopBudget;
+    sleepFn?: (ms: number) => Promise<void>;
+    nowFn?: () => number;
+    refreshCfg?: () => Promise<BotConfig | null>;
+  },
+): Promise<BaleFastLoopResult> {
+  const intervalMs = opts.intervalMs ?? 3000;
+  const sleep = opts.sleepFn
+    ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const now = opts.nowFn ?? Date.now;
+  const budget = opts.budget;
+  let checks = 0;
+  let drains = 0;
+  let processed = 0;
+  let lastRefresh = now();
+  for (;;) {
+    if (now() >= opts.deadlineMs) {
+      return { checks, drains, processed, stopped: 'deadline' };
+    }
+    if (budget.spent + 1 + budget.reserve > budget.cap) {
+      return { checks, drains, processed, stopped: 'budget' };
+    }
+    // Gate may be switched off mid-minute; re-read at most every 20s
+    // (1 D1 subrequest, counted) and stop promptly if so.
+    if (opts.refreshCfg && now() - lastRefresh >= 20_000) {
+      const fresh = await opts.refreshCfg().catch(() => null);
+      budget.spent += 1;
+      lastRefresh = now();
+      if (fresh) {
+        cfg = fresh;
+        if (!cfg.cfBaleEnabled || !cfg.baleBotToken) {
+          return { checks, drains, processed, stopped: 'gate-off' };
+        }
+      }
+    }
+    const chk = await checkBaleQueue(cfg, origin, deps);
+    budget.spent += 1;
+    checks++;
+    if (!chk.error && (chk.pending > 0 || chk.conflict)) {
+      const counterBefore = deps.counter?.calls ?? 0;
+      const r = await drainBalePending(env, cfg, origin, deps, chk)
+        .catch((e) => ({
+          pending: chk.pending, processed: 0,
+          conflict: chk.conflict, error: String(e),
+        }));
+      drains++;
+      processed += r.processed;
+      // Fetch calls inside the drain (counter delta) + D1 estimate:
+      // config save + last-drain marker + per-update dedup claim.
+      budget.spent += ((deps.counter?.calls ?? 0) - counterBefore)
+        + 2 + 2 * r.processed;
+      if (r.pending || r.error || r.conflict) {
+        console.log('bale fast-loop drain', JSON.stringify(r));
+      }
+    }
+    const wait = Math.min(intervalMs, opts.deadlineMs - now());
+    if (wait <= 0) return { checks, drains, processed, stopped: 'deadline' };
+    await sleep(wait);
+  }
+}
+
+const BALE_LOOP_LEASE_KEY = 'bale_loop_lease_until';
+
+/** One fast loop at a time: if a previous cron invocation is somehow
+ *  still looping when the next tick fires, the new tick skips its
+ *  loop instead of racing drains/registrations. Lease self-expires. */
+export async function acquireBaleLoopLease(
+  env: ConfigEnv, ttlMs: number,
+): Promise<boolean> {
+  const nowMs = Date.now();
+  const until = String(nowMs + ttlMs);
+  const ts = new Date(nowMs).toISOString();
+  // Update-first: the row exists after the first run, so the common
+  // path costs 1 subrequest. The atomic UPDATE also decides races.
+  const upd = await env.DB.prepare(
+    'UPDATE settings SET value = ?, updated_at = ? WHERE key = ? '
+    + 'AND CAST(value AS INTEGER) < ?',
+  ).bind(until, ts, BALE_LOOP_LEASE_KEY, nowMs).run().catch(() => null);
+  if (upd?.meta?.changes) return true;
+  const ins = await env.DB.prepare(
+    'INSERT OR IGNORE INTO settings (key, value, updated_at) VALUES (?, ?, ?)',
+  ).bind(BALE_LOOP_LEASE_KEY, until, ts).run().catch(() => null);
+  return Boolean(ins?.meta?.changes);
+}
+
 /** Best-effort webhook removal (disable / token change / restore). */
 export async function deleteBaleWebhook(
   cfg: BotConfig, deps: Pick<BotDeps, 'fetchFn' | 'counter'> = {},
@@ -1427,10 +1586,14 @@ export async function pruneBaleSeen(env: ConfigEnv): Promise<void> {
  *  the shared command router (which enforces the admin allowlist). */
 export async function handleBaleWebhookUpdate(
   env: ConfigEnv, cfg: BotConfig, update: any, deps: BotDeps,
+  opts: { preClaimed?: boolean } = {},
 ): Promise<boolean> {
   if (!cfg.cfBaleEnabled || !cfg.baleBotToken) return false;
   const id = Number(update?.update_id) || 0;
-  if (!(await claimBaleUpdate(env, cfg, id))) return false;
+  // The webhook handler claims the update BEFORE acking Bale, so a
+  // redelivery (lost ack) can never double-reply; the drain path
+  // claims here as before.
+  if (!opts.preClaimed && !(await claimBaleUpdate(env, cfg, id))) return false;
   if (id > cfg.cfBaleOffset) cfg.cfBaleOffset = id;
   const enabledAtSec = Math.floor((cfg.cfBaleEnabledAt || 0) / 1000);
   const msgDate = Number(update?.message?.date || 0);

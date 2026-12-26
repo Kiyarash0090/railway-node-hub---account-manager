@@ -335,7 +335,7 @@ export const AccountCard = React.memo<AccountCardProps>(({ acc, serviceCount, id
           {copied ? <Check className="h-3.5 w-3.5 text-lime-300" /> : <Copy className="h-3.5 w-3.5" />}
         </button>
         {copied && <span className="font-medium text-lime-300">کپی شد</span>}
-        <span className="truncate text-slate-500" title="آخرین سینک؛ اکانت فعال فوری، بقیه نوبتی هر ~۸ دقیقه">
+        <span className="truncate text-slate-500" title="آخرین سینک؛ اکانت فعال فوری، بقیه نوبتی هر ~۸ تا ۱۳ دقیقه">
           {acc.lastSyncError
             ? `خطای سینک: ${acc.lastSyncError}`
             : acc.lastSyncAt
