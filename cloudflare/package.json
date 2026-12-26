@@ -1,0 +1,29 @@
+{
+  "dependencies": {
+    "lucide-react": "^0.546.0",
+    "react": "^19.0.1",
+    "react-dom": "^19.0.1"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20251201.0",
+    "@tailwindcss/vite": "^4.3.3",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.1.1",
+    "tailwindcss": "^4.3.3",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.0",
+    "wrangler": "^4.0.0"
+  },
+  "name": "railway-node-hub",
+  "private": true,
+  "scripts": {
+    "build": "vite build && wrangler deploy --dry-run --outdir dist-worker",
+    "build:web": "vite build",
+    "deploy": "vite build && wrangler deploy",
+    "dev": "vite build && wrangler dev --local --port 8788",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.worker.json"
+  },
+  "type": "module",
+  "version": "0.8.0"
+}

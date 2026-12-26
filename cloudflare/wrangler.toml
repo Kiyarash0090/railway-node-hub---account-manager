@@ -1,0 +1,34 @@
+name = "railway-node-hub"
+main = "src/worker/index.ts"
+compatibility_date = "2025-12-01"
+workers_dev = true
+
+# Static frontend is served by the same Worker (no separate Pages project).
+# Asset hits bypass the Worker script, so they do not burn the free-plan
+# 100k requests/day budget; only /api/* runs the script.
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "railway-node-hub-db"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"  # from `wrangler d1 create railway-node-hub-db`
+migrations_dir = "migrations"
+
+[observability]
+enabled = true
+
+# Phase 2 sync rotation: every minute, oldest-synced accounts first,
+# 5 accounts/tick (see src/worker/sync.ts for the subrequest math).
+# 39 accounts => full cycle in ~8 minutes.
+[triggers]
+crons = ["* * * * *"]
+
+# Required secrets (set with `wrangler secret put`, never commit values):
+#   SESSION_SECRET        - HMAC key for session cookies (openssl rand -base64 32)
+#   TOKEN_ENCRYPTION_KEY  - AES-GCM key material for tokens at rest (openssl rand -base64 32)
+# Optional var:
+#   PBKDF2_ITERATIONS     - password KDF iterations (default 60000, platform max 100000)
