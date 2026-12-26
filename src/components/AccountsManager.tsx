@@ -25,7 +25,7 @@ import { regionLabel, RAILWAY_REGIONS, RailwayAccount } from '../types';
 import { SlidingPill } from './SlidingPill';
 import { useDelayedUnmount } from '../hooks/useDelayedUnmount';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
-import { setRailwayRegion, convertRailwayAccountToFree } from '../services/railwayApi';
+import { setRailwayRegion, convertRailwayAccountToFree, renameRailwayWorkspace } from '../services/railwayApi';
 import { extractApiError } from '../utils/githubRepo';
 
 const REGION_META: Record<string, { subtitle: string; badge: string }> = {
@@ -714,14 +714,29 @@ export const AccountsManager: React.FC<AccountsManagerProps> = () => {
     void refreshAccountBalances();
   };
 
-  const handleSaveName = (accId: string) => {
+  const handleSaveName = async (accId: string) => {
     const name = nameDraft.trim();
     setEditingNameId(null);
     if (!name) return;
     const acc = accounts.find((a) => a.id === accId);
     if (!acc || acc.name === name) return;
     updateAccount(accId, { name });
-    addLog({ level: 'info', serviceName: name, message: `[ACCOUNT_RENAMED] "${acc.name}" -> "${name}" (hub display name).` });
+    // Keep the Railway workspace name in step with the hub display name.
+    const res = await renameRailwayWorkspace({
+      token: acc.token,
+      workspaceId: acc.workspaceId || undefined,
+      name,
+    });
+    if (res.error) {
+      addLog({ level: 'warn', serviceName: name, message: `[ACCOUNT_RENAMED] Hub name set to "${name}"; Railway workspace rename failed: ${res.error}` });
+      sendCustomAlert(
+        'اسم ورک‌اسپیس در Railway عوض نشد',
+        `اسم داخل پنل «${name}» شد ولی تغییر اسم ورک‌اسپیس در Railway ناموفق بود: ${res.error}`,
+        'warning'
+      );
+      return;
+    }
+    addLog({ level: 'info', serviceName: name, message: `[ACCOUNT_RENAMED] "${acc.name}" -> "${name}" (hub + Railway workspace).` });
   };
 
   const handleCopyToken = async (acc: RailwayAccount) => {

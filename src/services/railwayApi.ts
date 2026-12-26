@@ -724,6 +724,28 @@ export async function issueRailwayCustomDomainCert(params: {
   }
 }
 
+/** Rename the workspace on Railway itself (workspaceUpdate). */
+export async function renameRailwayWorkspace(params: {
+  token: string;
+  workspaceId?: string;
+  name: string;
+}): Promise<{ ok?: boolean; error?: string }> {
+  try {
+    const res = await fetch('/api/railway/account/rename-workspace', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.error) {
+      return { error: data.error || 'تغییر اسم ورک‌اسپیس در ریلوی ناموفق بود.' };
+    }
+    return data;
+  } catch (err: any) {
+    return { error: err.message || 'تغییر اسم ورک‌اسپیس در ریلوی ناموفق بود.' };
+  }
+}
+
 /** Convert an expired-Trial account to the Free plan via Railway's API. */
 export async function convertRailwayAccountToFree(params: {
   token: string;

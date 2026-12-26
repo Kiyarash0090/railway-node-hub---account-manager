@@ -1,4 +1,4 @@
-# Railway Node Hub — Optimization v7 (Phases 1–5 + fixes 1–6)
+# Railway Node Hub — Optimization v8 (Phases 1–5 + fixes 1–7)
 
 Cumulative optimization of the original codebase (commit `61c5fba`). No capability
 removed; sync freshness unchanged (`all` view still syncs every account every
@@ -70,6 +70,13 @@ decide after live testing of this version.
   the name opens an inline editor (Enter/blur saves, Esc cancels; the hub
   display name persists across syncs), and a «کپی API» button next to the
   masked token copies the full token with a «کپی شد» confirmation.
+
+## Fix 7 (v8)
+
+- **Account rename also renames the Railway workspace** (`workspaceUpdate`
+  via `POST /api/railway/account/rename-workspace`); if Railway rejects it,
+  the hub name still changes and a warning explains the workspace name
+  didn't.
 
 ## Deploy on Railway
 

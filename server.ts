@@ -2757,6 +2757,50 @@ async function startServer() {
     }
   });
 
+  // Rename the workspace on Railway itself (workspaceUpdate), so the hub
+  // display name and the Railway workspace name stay the same.
+  app.post('/api/railway/account/rename-workspace', async (req, res) => {
+    try {
+      const { token, workspaceId, name } = req.body;
+      if (!token || !name?.trim()) return res.status(400).json({ error: 'token and name are required' });
+      const headers = {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${token.trim()}`,
+      };
+      const gql = async (query: string, variables?: any) => {
+        const r = await fetch('https://backboard.railway.app/graphql/v2', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ query, variables }),
+        });
+        return { status: r.status, data: await r.json().catch(() => ({})) };
+      };
+
+      let wsId = workspaceId;
+      if (!wsId) {
+        const meRes = await gql(`query { me { workspaces { id } } }`);
+        const workspaces = meRes.data.data?.me?.workspaces || [];
+        if (workspaces.length === 1) wsId = workspaces[0].id;
+      }
+      if (!wsId) {
+        return res.status(409).json({ error: 'ورک‌اسپیس این اکانت مشخص نیست؛ ابتدا اکانت را همگام‌سازی کنید.' });
+      }
+
+      const mut = await gql(
+        `mutation RenameWorkspace($id: String!, $input: WorkspaceUpdateInput!) {
+          workspaceUpdate(id: $id, input: $input)
+        }`,
+        { id: wsId, input: { name: name.trim() } }
+      );
+      if (mut.data.errors?.length) {
+        return res.status(502).json({ error: mut.data.errors[0]?.message || 'تغییر اسم ورک‌اسپیس در ریلوی ناموفق بود.' });
+      }
+      return res.json({ ok: true, name: name.trim() });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message || 'Rename workspace failed' });
+    }
+  });
+
   // Convert an expired-Trial workspace to the Free plan
   // (customerCreateFreePlanSubscription) so it doesn't need a trip to the
   // Railway dashboard. The mutation takes the workspace's CUSTOMER id,
