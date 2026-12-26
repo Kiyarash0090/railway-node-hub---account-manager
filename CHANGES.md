@@ -1,3 +1,12 @@
+# Railway Node Hub — Active account marked in Accounts tab
+
+- The currently selected account's card in the Accounts tab is now
+  clearly marked: an olive ring/glow around the card plus an
+  «اکانت فعال» badge in the card header. It follows selection changes
+  immediately; card ordering and actions are unchanged.
+
+---
+
 # Railway Node Hub — Account sync button, volumes in add-volume, live deploy logs
 
 - «همگام‌سازی پروژه‌ها از ریلیوی» in account detail syncs only that

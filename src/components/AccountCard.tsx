@@ -28,7 +28,8 @@ const stop = (e: React.SyntheticEvent) => e.stopPropagation();
 export const AccountCard = React.memo<AccountCardProps>(({ acc, serviceCount, idx = 0, onOpen }) => {
   const { updateAccount, deleteAccount, addLog, sendCustomAlert, refreshAccountBalances } =
     useHubData();
-  const { setActiveAccountId, setActiveTab } = useHubUI();
+  const { activeAccountId, setActiveAccountId, setActiveTab } = useHubUI();
+  const isActive = acc.id === activeAccountId;
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState(acc.name);
   const [copied, setCopied] = useState(false);
@@ -155,7 +156,12 @@ export const AccountCard = React.memo<AccountCardProps>(({ acc, serviceCount, id
         }
       }}
       style={{ animationDelay: `${Math.min(idx * 40, 320)}ms` }}
-      className="glass-lite glass-lite-hover item-enter w-full cursor-pointer rounded-[22px] p-4 text-right"
+      aria-current={isActive ? 'true' : undefined}
+      className={`glass-lite glass-lite-hover item-enter w-full cursor-pointer rounded-[22px] p-4 text-right ${
+        isActive
+          ? 'shadow-[0_0_0_2px_rgba(163,230,53,0.75),0_0_24px_rgba(132,204,22,0.22)]'
+          : ''
+      }`}
     >
       <div className="flex items-center gap-1.5">
         <StatusDot tone={accountDotTone(acc)} />
@@ -197,6 +203,12 @@ export const AccountCard = React.memo<AccountCardProps>(({ acc, serviceCount, id
               <Pencil className="h-3.5 w-3.5" />
             </button>
             <span className="flex-1" />
+            {isActive && (
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-lime-300/60 bg-lime-400/20 px-2 py-0.5 text-[11px] font-bold text-lime-200">
+                <span className="h-1.5 w-1.5 rounded-full bg-lime-300" />
+                اکانت فعال
+              </span>
+            )}
           </>
         )}
         <button
