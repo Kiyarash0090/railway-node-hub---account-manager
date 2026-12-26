@@ -551,3 +551,155 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ==========================================================================
+   Liquid Glass redesign — shell, cards, sheets, switches
+   Blur budget: backdrop-filter only on shell surfaces (sidebar, topbar,
+   capsule nav, modals, sheets, hero). List cards use .glass-lite: a
+   translucent gradient with NO blur, so 39 account cards stay cheap.
+   ========================================================================== */
+
+.aurora-bg {
+  position: fixed;
+  inset: -35%;
+  z-index: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(30% 34% at 18% 16%, rgba(143, 179, 71, 0.34), transparent 70%),
+    radial-gradient(28% 30% at 84% 10%, rgba(64, 145, 160, 0.28), transparent 70%),
+    radial-gradient(34% 36% at 80% 88%, rgba(107, 142, 35, 0.32), transparent 70%),
+    radial-gradient(24% 28% at 12% 90%, rgba(150, 110, 200, 0.2), transparent 70%);
+  filter: blur(34px);
+  animation: auroraDrift 18s ease-in-out infinite alternate;
+  will-change: transform;
+}
+@keyframes auroraDrift {
+  from { transform: translate3d(-2%, -2%, 0) rotate(-1.5deg); }
+  to { transform: translate3d(2.5%, 2.5%, 0) rotate(2deg) scale(1.06); }
+}
+
+.glass-lite {
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.085), rgba(255, 255, 255, 0.032));
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 10px 26px rgba(0, 0, 0, 0.28);
+}
+.glass-lite-hover {
+  transition: transform 0.4s var(--spring), border-color 0.25s ease, background-color 0.25s ease;
+}
+@media (hover: hover) {
+  .glass-lite-hover:hover {
+    transform: translate3d(0, -3px, 0);
+    border-color: rgba(190, 230, 130, 0.42);
+  }
+}
+.glass-lite-hover:active { transform: scale(0.975); }
+
+.btn-glass-primary {
+  background: linear-gradient(145deg, rgba(190, 230, 130, 0.96), rgba(120, 170, 55, 0.96));
+  color: #16210a;
+  border: 1px solid rgba(230, 250, 200, 0.5);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), 0 6px 18px rgba(120, 170, 55, 0.32);
+  transition: transform 0.35s var(--spring), filter 0.16s ease;
+}
+.btn-glass-primary:hover:not(:disabled) { filter: brightness(1.06); }
+.btn-glass-primary:active:not(:disabled) { transform: scale(0.93); }
+.btn-glass-primary:disabled { opacity: 0.55; }
+
+.btn-glass {
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #f2f6ec;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  transition: transform 0.35s var(--spring), background-color 0.2s ease;
+}
+.btn-glass:hover:not(:disabled) { background: rgba(255, 255, 255, 0.14); }
+.btn-glass:active:not(:disabled) { transform: scale(0.93); }
+.btn-glass:disabled { opacity: 0.55; }
+
+.chip-plan {
+  font-size: 10.5px;
+  color: #dcebc0;
+  background: rgba(165, 214, 92, 0.14);
+  border: 1px solid rgba(165, 214, 92, 0.3);
+  border-radius: 999px;
+  padding: 2px 9px;
+  white-space: nowrap;
+}
+
+.dot-glow { width: 8px; height: 8px; border-radius: 50%; flex: none; background: #a5d65c; box-shadow: 0 0 10px rgba(165, 214, 92, 0.9); }
+.dot-glow.warn { background: #ffcf5c; box-shadow: 0 0 10px rgba(255, 207, 92, 0.9); }
+.dot-glow.bad { background: #ff6b5c; box-shadow: 0 0 10px rgba(255, 107, 92, 0.9); }
+.dot-glow.off { background: #8a927d; box-shadow: none; }
+
+.credit-bar { height: 6px; background: rgba(255, 255, 255, 0.12); border-radius: 999px; overflow: hidden; }
+.credit-bar > i {
+  display: block; height: 100%; border-radius: 999px;
+  background: linear-gradient(90deg, #6b8e23, #a5d65c);
+  transition: width 1s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.credit-bar > i.warn { background: linear-gradient(90deg, #d99a2b, #ffcf5c); }
+.credit-bar > i.bad { background: linear-gradient(90deg, #d94f3d, #ff6b5c); }
+
+/* iOS switch */
+.switch-ios {
+  position: relative; width: 48px; height: 28px; border-radius: 999px; flex: none;
+  background: rgba(255, 255, 255, 0.18); border: 0; cursor: pointer; padding: 0;
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.35);
+  transition: background-color 0.3s ease;
+}
+.switch-ios::after {
+  content: ""; position: absolute; top: 2.5px; inset-inline-start: 2.5px;
+  width: 23px; height: 23px; border-radius: 50%; background: #fff;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  transition: transform 0.45s var(--spring);
+}
+.switch-ios.on { background: linear-gradient(145deg, #a5d65c, #6b8e23); }
+.switch-ios.on::after { transform: translateX(-20px); }
+[dir="ltr"] .switch-ios.on::after { transform: translateX(20px); }
+.switch-ios:disabled { opacity: 0.5; cursor: default; }
+
+/* Staggered rise-in for screen children */
+.stagger-in > * { animation: riseIn 0.55s cubic-bezier(0.22, 1, 0.36, 1) both; }
+.stagger-in > *:nth-child(2) { animation-delay: 0.05s; }
+.stagger-in > *:nth-child(3) { animation-delay: 0.1s; }
+.stagger-in > *:nth-child(4) { animation-delay: 0.15s; }
+.stagger-in > *:nth-child(5) { animation-delay: 0.2s; }
+.stagger-in > *:nth-child(6) { animation-delay: 0.25s; }
+.stagger-in > *:nth-child(7) { animation-delay: 0.3s; }
+.stagger-in > *:nth-child(8) { animation-delay: 0.35s; }
+@keyframes riseIn {
+  from { opacity: 0; transform: translate3d(0, 16px, 0) scale(0.99); }
+  to { opacity: 1; transform: none; }
+}
+
+/* iOS bottom sheet */
+@keyframes sheetUp {
+  from { transform: translate3d(0, 105%, 0); }
+  to { transform: none; }
+}
+.sheet-anim { animation: sheetUp 0.5s cubic-bezier(0.32, 1.25, 0.64, 1) both; will-change: transform; }
+.sheet-scrim-anim { animation: fadeIn 0.3s ease both; }
+
+/* Sidebar nav item */
+.side-nav-item {
+  transition: background-color 0.25s ease, color 0.25s ease, transform 0.35s var(--spring);
+}
+.side-nav-item:active { transform: scale(0.97); }
+.side-nav-item.on {
+  background: linear-gradient(145deg, rgba(210, 240, 165, 0.96), rgba(150, 200, 85, 0.96));
+  color: #16210a;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7), 0 6px 18px rgba(120, 170, 55, 0.35);
+}
+
+/* Light fallback: no transparency / weak devices get solid surfaces and a
+   static background; blur layers collapse entirely. */
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .aurora-bg { animation: none; filter: none; opacity: 0.35; }
+  .glass-lite { background: #12150e; }
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .glass-lite { background: #12150e; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .aurora-bg { animation: none; }
+}

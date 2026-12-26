@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef } from 'react';
 import { HubTab } from '../context/HubContext';
 
-export const MOBILE_NAV_TABS: readonly HubTab[] = ['dashboard', 'nodes', 'metrics', 'accounts'] as const;
+export const MOBILE_NAV_TABS: readonly HubTab[] = ['home', 'accounts', 'settings'] as const;
 
 interface UseMobileSwipeOptions {
   tabs?: readonly HubTab[];
@@ -22,9 +22,9 @@ interface TouchPoint {
 
 /**
  * Detects fluid horizontal finger swipes between tabs on mobile devices.
- * In RTL layout (tabs ordered right-to-left: dashboard -> nodes -> metrics -> accounts):
- * - Swipe to Right (deltaX > 0): pulls in the tab on the left (next index: dashboard -> nodes -> metrics -> accounts)
- * - Swipe to Left (deltaX < 0): pulls in the tab on the right (previous index: accounts -> metrics -> nodes -> dashboard)
+ * In RTL layout (tabs ordered right-to-left: home -> accounts -> settings):
+ * - Swipe to Right (deltaX > 0): pulls in the tab on the left (next index: home -> accounts -> settings)
+ * - Swipe to Left (deltaX < 0): pulls in the tab on the right (previous index: settings -> accounts -> home)
  * Uses direct DOM compositor transforms (no React re-renders during touchmove) for smooth 60/120fps feedback.
  */
 export function useMobileSwipe({

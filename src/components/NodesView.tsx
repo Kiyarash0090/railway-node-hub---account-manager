@@ -25,6 +25,7 @@ import {
   Rocket,
   DownloadCloud,
   ChevronDown,
+  MoreHorizontal,
 } from 'lucide-react';
 import {
   useHubData,
@@ -72,6 +73,7 @@ import {
 import { extractApiError } from '../utils/githubRepo';
 import { mapWithLimitSettled } from '../utils/concurrency';
 import { ServiceIcon } from './ServiceIcon';
+import { ActionSheet, serviceDotTone, StatusDot } from './glass';
 
 /** "۲ دقیقه پیش" for a Railway statusUpdatedAt timestamp. */
 function railTimeAgo(iso?: string): string {
@@ -144,6 +146,8 @@ function railStatusColor(srv: RailwayService): string {
 
 interface NodesViewProps {
   onOpenDeploy: () => void;
+  /** Embedded inside the account detail page: hide the standalone title. */
+  embedded?: boolean;
 }
 
 /** Status label for one volume, from `environment.volumeInstances`.
@@ -258,11 +262,12 @@ const ServiceCard = React.memo<ServiceCardProps>(
     const isCrashed = srv.status === 'crashed';
     const isDeploying = srv.status === 'deploying';
     const isSleeping = srv.status === 'sleeping';
+    const [sheetOpen, setSheetOpen] = useState(false);
 
     return (
         <div
             style={{ animationDelay: `${Math.min(idx, 8) * 35}ms` }}
-          className="rounded-2xl glass-panel glass-panel-hover p-4 flex flex-col justify-between max-w-full overflow-hidden item-enter"
+          className="glass-lite glass-lite-hover rounded-[20px] p-4 flex flex-col justify-between max-w-full overflow-hidden item-enter"
         >
           <div>
             {/* Top Bar Account & Status */}
@@ -619,115 +624,98 @@ const ServiceCard = React.memo<ServiceCardProps>(
             </div>
           </div>
 
-          {/* Footer Toolbar Controls */}
-          <div className="pt-2.5 border-t border-white/[0.08] flex items-center justify-between gap-1 flex-wrap">
-            <div className="flex items-center gap-1">
+          {/* One primary action + overflow sheet with everything else */}
+          <div className="pt-3 border-t border-white/[0.08] flex items-center gap-2">
+            <StatusDot tone={serviceDotTone(srv)} />
+            <span className="min-w-0 flex-1 truncate text-[11px] text-slate-300/70">
+              {isHealthy
+                ? 'آنلاین'
+                : isDeploying
+                  ? 'در حال بیلد'
+                  : isCrashed
+                    ? 'خطای اجرا'
+                    : isSleeping
+                      ? 'خوابیده'
+                      : 'متوقف'}
+              {accountName ? ` · ${accountName}` : ''}
+            </span>
+            <button
+              type="button"
+              onClick={() => handlers.onLogs(srv)}
+              className="btn-glass hidden rounded-full px-3.5 py-1.5 text-[12px] font-semibold md:inline-flex"
+            >
+              لاگ
+            </button>
+            <button
+              type="button"
+              onClick={() => handlers.onEnv(srv)}
+              className="btn-glass hidden rounded-full px-3.5 py-1.5 text-[12px] font-semibold md:inline-flex"
+            >
+              متغیرها
+            </button>
+            {isHealthy || isCrashed || isDeploying ? (
               <button
-                onClick={() => handlers.onEnv(srv)}
-                className="rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:border-white/25 hover:bg-white/[0.09] transition"
-                title="مدیریت متغیرهای محیطی (variableUpsert)"
-              >
-                <Sliders className="h-3.5 w-3.5" />
-              </button>
-              <button
-                onClick={() => handlers.onDomain(srv)}
-                className="rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:border-white/25 hover:bg-white/[0.09] transition"
-                title="تنظیم دامنه (serviceDomainCreate / customDomainCreate / delete)"
-              >
-                <Globe className="h-3.5 w-3.5" />
-              </button>
-              <button
-                onClick={() => handlers.onBuildConfig(srv)}
-                className="rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:border-white/25 hover:bg-white/[0.09] transition"
-                title="تنظیمات بیلد و نحوه اجرا (serviceInstanceUpdate)"
-              >
-                <Wrench className="h-3.5 w-3.5" />
-              </button>
-              <button
-                onClick={() => handlers.onVolume(srv)}
-                className="rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:border-white/25 hover:bg-white/[0.09] transition"
-                title="ایجاد دیسک پایدار Volume (volumeCreate)"
-              >
-                <HardDrive className="h-3.5 w-3.5" />
-              </button>
-              <button
-                onClick={() => handlers.onLogs(srv)}
-                className="rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:border-white/25 hover:bg-white/[0.09] transition"
-                title="لاگ‌های دیپلوی این سرویس (deploymentLogs)"
-              >
-                <Terminal className="h-3.5 w-3.5" />
-              </button>
-            </div>
-
-            <div className="flex items-center gap-1">
-              <button
+                type="button"
                 onClick={() => handlers.onRestart(srv)}
-                className="rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:border-white/25 hover:bg-white/[0.09] transition"
-                title="ری‌استارت سرویس (deploymentRestart)"
+                className="btn-glass-primary rounded-full px-4 py-1.5 text-[12px] font-bold"
               >
-                <RotateCw className="h-3.5 w-3.5" />
+                ری‌استارت
               </button>
+            ) : (
               <button
-                onClick={() => handlers.onRedeploy(srv)}
-                className="rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:border-white/25 hover:bg-white/[0.09] transition"
-                title="دیپلوی مجدد (deploymentRedeploy)"
+                type="button"
+                onClick={() => handlers.onStart(srv)}
+                className="btn-glass-primary rounded-full px-4 py-1.5 text-[12px] font-bold"
               >
-                <Rocket className="h-3.5 w-3.5" />
+                {isSleeping ? 'بیدار کن' : 'روشن کن'}
               </button>
-              <button
-                onClick={() => handlers.onUpdateSource(srv, isManualSource)}
-                className="rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:border-white/25 hover:bg-white/[0.09] transition"
-                title={
-                  isManualSource
-                    ? 'آپدیت سرویس با آپلود سورس جدید (این سرویس ریپو/ایمیج ندارد)'
-                    : 'آپدیت دستی از آخرین سورس (ایمیج: serviceInstanceRedeploy · ریپو: serviceInstanceDeploy + latestCommit)'
-                }
-              >
-                <DownloadCloud className="h-3.5 w-3.5" />
-              </button>
-
-              {isHealthy ? (
-                <button
-                  onClick={() => handlers.onStop(srv)}
-                  className="rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-rose-400 hover:border-rose-400/35 transition"
-                  title="توقف سرویس (deploymentStop)"
-                >
-                  <Square className="h-3.5 w-3.5 fill-current" />
-                </button>
-              ) : (
-                <button
-                  onClick={() => handlers.onStart(srv)}
-                  className="rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-emerald-400 hover:bg-emerald-500/15 hover:border-emerald-400/35 transition"
-                  title="روشن کردن سرویس (deploymentRestart)"
-                >
-                  <Play className="h-3.5 w-3.5 fill-current" />
-                </button>
-              )}
-
-              <button
-                onClick={() => handlers.onDeleteClick(srv)}
-                className={
-                  confirmDelete
-                    ? 'rounded-lg border border-rose-400/60 bg-rose-500/20 p-1.5 text-rose-200 transition'
-                    : 'rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-rose-400 hover:border-rose-400/35 transition'
-                }
-                title={
-                  confirmDelete
-                    ? 'کلیک دوباره = حذف قطعی از ریلوی'
-                    : 'حذف سرویس (serviceDelete)'
-                }
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
-            </div>
+            )}
+            <button
+              type="button"
+              onClick={() => setSheetOpen(true)}
+              className="btn-glass flex h-8 w-8 shrink-0 items-center justify-center rounded-full"
+              title="گزینه‌های بیشتر سرویس"
+              aria-label="گزینه‌های بیشتر سرویس"
+            >
+              <MoreHorizontal className="h-4 w-4" />
+            </button>
           </div>
+
+          {sheetOpen && (
+            <ActionSheet
+              title={srv.name}
+              onClose={() => setSheetOpen(false)}
+              items={[
+                { label: 'لاگ‌ها', onClick: () => handlers.onLogs(srv) },
+                { label: 'متغیرهای محیطی', onClick: () => handlers.onEnv(srv) },
+                { label: 'دامنه‌ها', onClick: () => handlers.onDomain(srv) },
+                { label: 'تنظیمات بیلد و اجرا', onClick: () => handlers.onBuildConfig(srv) },
+                { label: 'دیسک پایدار (Volume)', onClick: () => handlers.onVolume(srv) },
+                { label: 'ری‌استارت', onClick: () => handlers.onRestart(srv) },
+                { label: 'دیپلوی مجدد', onClick: () => handlers.onRedeploy(srv) },
+                {
+                  label: isManualSource ? 'آپدیت با آپلود سورس جدید' : 'آپدیت دستی از آخرین سورس',
+                  onClick: () => handlers.onUpdateSource(srv, isManualSource),
+                },
+                isHealthy
+                  ? { label: 'توقف سرویس', onClick: () => handlers.onStop(srv) }
+                  : { label: 'روشن کردن سرویس', onClick: () => handlers.onStart(srv) },
+                {
+                  label: confirmDelete ? 'تأیید حذف قطعی از ریلوی؟' : 'حذف سرویس',
+                  danger: true,
+                  keepOpen: !confirmDelete,
+                  onClick: () => handlers.onDeleteClick(srv),
+                },
+              ]}
+            />
+          )}
 
         </div>
     );
   }
 );
 
-export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
+export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy, embedded = false }) => {
   const {
     accounts,
     allServices,
@@ -1988,21 +1976,23 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
 
       {/* Top Header & Actions */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-        <div>
-          <h1 className="text-base sm:text-xl font-black text-slate-100 flex items-center gap-2">
-            <Server className="h-5 w-5 sm:h-6 sm:w-6 text-sky-400 shrink-0" />
-            <span>مدیریت نودها، سرویس‌ها و پروژه‌ها</span>
-          </h1>
-          <p className="text-xs text-slate-400 mt-0.5">
-            ساخت پروژه جدید، تنظیمات بیلد، دامنه‌های اختصاصی، متغیرهای محیطی و دیسک پایدار Volume
-          </p>
-        </div>
+        {!embedded && (
+          <div>
+            <h1 className="text-base sm:text-xl font-black text-slate-100 flex items-center gap-2">
+              <Server className="h-5 w-5 sm:h-6 sm:w-6 text-sky-400 shrink-0" />
+              <span>مدیریت نودها، سرویس‌ها و پروژه‌ها</span>
+            </h1>
+            <p className="text-xs text-slate-400 mt-0.5">
+              ساخت پروژه جدید، تنظیمات بیلد، دامنه‌های اختصاصی، متغیرهای محیطی و دیسک پایدار Volume
+            </p>
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
           <button
             onClick={() => { invalidateServiceVariables(); void syncAccountProjects(activeAccountId); }}
             disabled={isSyncingProjects}
-            className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 rounded-xl border border-white/[0.12] bg-white/[0.04] px-3 py-2 text-xs font-semibold text-slate-200 hover:text-white hover:border-white/25 hover:bg-white/[0.08] transition disabled:opacity-50 btn-press"
+            className="btn-glass flex-1 sm:flex-none flex items-center justify-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold disabled:opacity-50"
             title="فراخوانی تمام پروژه‌ها و سرویس‌های ساخته‌شده مستقیم در اکانت ریلیوی"
           >
             <RotateCw className={`h-3.5 w-3.5 text-sky-400 ${isSyncingProjects ? 'animate-spin' : ''}`} />
@@ -2011,7 +2001,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
 
           <button
             onClick={() => setIsNewProjectModalOpen(true)}
-            className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 rounded-xl btn-primary-olive px-3.5 py-2 text-xs font-bold btn-press"
+            className="btn-glass-primary flex-1 sm:flex-none flex items-center justify-center gap-1.5 rounded-full px-4 py-2 text-xs font-bold"
           >
             <FolderGit2 className="h-4 w-4" />
             <span>پروژه جدید</span>
@@ -2064,7 +2054,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
 
       {/* Selected Project Detailed Info Card */}
       {selectedProject && (
-        <div className="rounded-2xl glass-panel p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+        <div className="rounded-[20px] glass-lite p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <div className="h-10 w-10 rounded-xl border bg-sky-500/10 border-sky-400/25 text-sky-400 flex items-center justify-center shrink-0">
               <FolderGit2 className="h-5 w-5" />
@@ -2136,7 +2126,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
       )}
 
       {/* Search and Status Filters */}
-      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 rounded-2xl glass-panel p-2.5 max-w-full overflow-hidden">
+      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 rounded-[20px] glass-lite p-2.5 max-w-full overflow-hidden">
         <div className="relative flex-1 min-w-0">
           <Search className="absolute right-3 top-2.5 h-4 w-4 text-slate-500" />
           <input

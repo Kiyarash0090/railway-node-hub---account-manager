@@ -7,12 +7,14 @@ import type { HubTab } from './context/HubContext';
  * warms the exact chunk a tab switch will need — switching stays instant
  * once warmed, and the service worker precaches every chunk for offline.
  */
-const loadOverview = () =>
-  import('./components/OverviewDashboard').then((m) => ({ default: m.OverviewDashboard }));
+const loadHome = () =>
+  import('./components/HomeView').then((m) => ({ default: m.HomeView }));
+const loadSettings = () =>
+  import('./components/SettingsView').then((m) => ({ default: m.SettingsView }));
 const loadAccounts = () =>
   import('./components/AccountsManager').then((m) => ({ default: m.AccountsManager }));
 const loadNodes = () =>
-  import('./components/NodesView').then((m) => ({ default: m.NodesView }));
+  import('./components/AccountDetail').then((m) => ({ default: m.AccountDetail }));
 const loadMetrics = () =>
   import('./components/MetricsDashboard').then((m) => ({ default: m.MetricsDashboard }));
 const loadDeployModal = () =>
@@ -24,7 +26,8 @@ const loadTelegramBackupModal = () =>
 const loadAccountMenuModal = () =>
   import('./components/AccountMenuModal').then((m) => ({ default: m.AccountMenuModal }));
 
-export const OverviewDashboardLazy = lazy(loadOverview);
+export const HomeViewLazy = lazy(loadHome);
+export const SettingsViewLazy = lazy(loadSettings);
 export const AccountsManagerLazy = lazy(loadAccounts);
 export const NodesViewLazy = lazy(loadNodes);
 export const MetricsDashboardLazy = lazy(loadMetrics);
@@ -33,9 +36,10 @@ export const TelegramBackupModalLazy = lazy(loadTelegramBackupModal);
 export const AccountMenuModalLazy = lazy(loadAccountMenuModal);
 
 const TAB_LOADERS: Partial<Record<HubTab, () => Promise<unknown>>> = {
-  dashboard: loadOverview,
+  home: loadHome,
   accounts: loadAccounts,
-  nodes: loadNodes,
+  account: loadNodes,
+  settings: loadSettings,
   metrics: loadMetrics,
 };
 
@@ -59,9 +63,10 @@ export function preloadAccountMenuModal(): void {
 /** Warm every lazy chunk during idle time after first paint. */
 export function preloadAllViewsIdle(): void {
   const warm = () => {
-    preloadTab('dashboard');
+    preloadTab('home');
     preloadTab('accounts');
-    preloadTab('nodes');
+    preloadTab('account');
+    preloadTab('settings');
     preloadTab('metrics');
     preloadDeployModal();
     preloadTelegramBackupModal();

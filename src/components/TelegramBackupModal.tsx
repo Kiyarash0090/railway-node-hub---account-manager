@@ -355,16 +355,12 @@ export const TelegramBackupModal: React.FC<TelegramBackupModalProps> = ({ isOpen
                 {busy === 'test' ? 'در حال تست…' : 'تست اتصال تلگرام'}
               </button>
             </div>
-            <label className="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={telegramEnabled}
-                onChange={(e) => setTelegramEnabled(e.target.checked)}
-                disabled={busy !== null}
-                className="rounded border-white/25 bg-black/50 accent-sky-400"
-              />
-              فعال‌سازی ربات تلگرام
-            </label>
+            <div className="flex items-center justify-between gap-3 text-[12px] text-slate-100">
+                <span>فعال‌سازی ربات تلگرام</span>
+                <button type="button" role="switch" aria-checked={telegramEnabled} aria-label="فعال‌سازی ربات تلگرام"
+                  disabled={busy !== null} onClick={() => setTelegramEnabled(!telegramEnabled)}
+                  className={`switch-ios ${telegramEnabled ? 'on' : ''}`} />
+              </div>
             <p className="text-[10px] text-slate-500">
               توکن از @BotFather و شناسه چت را از ربات‌هایی مثل @userinfobot بگیرید.
             </p>
@@ -419,16 +415,12 @@ export const TelegramBackupModal: React.FC<TelegramBackupModalProps> = ({ isOpen
                 {busy === 'test' ? 'در حال تست…' : 'تست اتصال بله'}
               </button>
             </div>
-            <label className="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={baleEnabled}
-                onChange={(e) => setBaleEnabled(e.target.checked)}
-                disabled={busy !== null}
-                className="rounded border-white/25 bg-black/50 accent-sky-400"
-              />
-              فعال‌سازی ربات بله
-            </label>
+            <div className="flex items-center justify-between gap-3 text-[12px] text-slate-100">
+                <span>فعال‌سازی ربات بله</span>
+                <button type="button" role="switch" aria-checked={baleEnabled} aria-label="فعال‌سازی ربات بله"
+                  disabled={busy !== null} onClick={() => setBaleEnabled(!baleEnabled)}
+                  className={`switch-ios ${baleEnabled ? 'on' : ''}`} />
+              </div>
             <p className="text-[10px] text-slate-500">
               توکن از @BotFather_bale و شناسه چت را با دستور /getid یا ابزار مشابه بگیرید.
             </p>
@@ -470,38 +462,26 @@ export const TelegramBackupModal: React.FC<TelegramBackupModalProps> = ({ isOpen
             </div>
 
             <div className="space-y-2">
-              <label className="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={botEnabled}
-                  onChange={(e) => setBotEnabled(e.target.checked)}
-                  disabled={busy !== null}
-                  className="rounded border-white/25 bg-black/50 accent-sky-400"
-                />
-                فعال‌سازی ربات (polling)
-              </label>
+              <div className="flex items-center justify-between gap-3 text-[12px] text-slate-100">
+                <span>فعال‌سازی ربات (polling)</span>
+                <button type="button" role="switch" aria-checked={botEnabled} aria-label="فعال‌سازی ربات (polling)"
+                  disabled={busy !== null} onClick={() => setBotEnabled(!botEnabled)}
+                  className={`switch-ios ${botEnabled ? 'on' : ''}`} />
+              </div>
 
-              <label className="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={notificationsEnabled}
-                  onChange={(e) => setNotificationsEnabled(e.target.checked)}
-                  disabled={busy !== null}
-                  className="rounded border-white/25 bg-black/50 accent-sky-400"
-                />
-                اعلان‌های خودکار
-              </label>
+              <div className="flex items-center justify-between gap-3 text-[12px] text-slate-100">
+                <span>اعلان‌های خودکار</span>
+                <button type="button" role="switch" aria-checked={notificationsEnabled} aria-label="اعلان‌های خودکار"
+                  disabled={busy !== null} onClick={() => setNotificationsEnabled(!notificationsEnabled)}
+                  className={`switch-ios ${notificationsEnabled ? 'on' : ''}`} />
+              </div>
 
-              <label className="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={monitorEnabled}
-                  onChange={(e) => setMonitorEnabled(e.target.checked)}
-                  disabled={busy !== null}
-                  className="rounded border-white/25 bg-black/50 accent-sky-400"
-                />
-                مانیتور خودکار سرویس‌ها و اعتبار
-              </label>
+              <div className="flex items-center justify-between gap-3 text-[12px] text-slate-100">
+                <span>مانیتور خودکار سرویس‌ها و اعتبار</span>
+                <button type="button" role="switch" aria-checked={monitorEnabled} aria-label="مانیتور خودکار سرویس‌ها و اعتبار"
+                  disabled={busy !== null} onClick={() => setMonitorEnabled(!monitorEnabled)}
+                  className={`switch-ios ${monitorEnabled ? 'on' : ''}`} />
+              </div>
 
               {monitorEnabled && (
                 <div className="flex items-center gap-2 text-[11px] text-slate-400">

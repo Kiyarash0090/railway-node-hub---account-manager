@@ -1,3 +1,41 @@
+# Railway Node Hub — Liquid Glass redesign
+
+UI restructured from four tabs (داشبورد / نودها / مصرف منابع / اکانت‌ها) into
+three sections — خانه / اکانت‌ها / تنظیمات — in an iOS glass style. No
+capability removed; backend, sync cadence and auth untouched.
+
+- **Shell:** animated aurora background (one blurred layer), glass sidebar on
+  desktop (nav badges + total-credit card), sticky glass topbar (account
+  switcher, global search, sync, deploy), floating capsule nav with a sliding
+  spring pill on mobile. Old tab ids in localStorage map onto the new
+  sections.
+- **خانه:** total-credit hero with count-up, stat tiles, «نیازمند توجه»
+  alerts (low/depleted credit, crashed/sleeping services) each with one
+  action, lowest-credit accounts, recent in-app alerts.
+- **اکانت‌ها:** minimal glass cards (status dot, name, plan, credit + animated
+  bar, service count), sorted by lowest credit by default; search, status
+  filter, all previous sort orders and add-account kept.
+- **Account detail:** tapping a card opens the account with credit summary,
+  real memory-usage sparkline (only when history exists), tags, and every
+  account action in the ⋯ sheet (rename incl. Railway workspace, copy API
+  token, convert Trial→Free, default region, delete). Its services live
+  below; each service row has one primary action (ری‌استارت / بیدار کن),
+  inline لاگ/متغیرها on desktop, and everything else (domains, build config,
+  volumes, redeploy, source update, stop/start, delete) in the ⋯ sheet.
+  «همه سرویس‌ها» (all accounts) is reachable from the home stat tile and the
+  account switcher.
+- **تنظیمات:** Telegram/Bale bot config, backup/restore, monitor + credit
+  alert threshold (iOS switches), resource metrics, PWA install, admin
+  account (password/logout).
+- **Global search (⌘K):** accounts, projects and services in one palette.
+- **Performance:** backdrop blur only on shell surfaces (sidebar, topbar,
+  capsule, modals, sheets, hero); list cards use a translucent gradient with
+  no blur. `prefers-reduced-motion` and `prefers-reduced-transparency`
+  fallbacks included; no new dependencies. Dead code removed
+  (`OverviewDashboard`, unused `LiveLogsViewer`, old `Header`).
+
+---
+
 # Railway Node Hub — Optimization v8 (Phases 1–5 + fixes 1–7)
 
 Cumulative optimization of the original codebase (commit `61c5fba`). No capability

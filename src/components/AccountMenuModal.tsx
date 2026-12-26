@@ -157,7 +157,7 @@ export const AccountMenuModal: React.FC<AccountMenuModalProps> = ({
               <div className="space-y-2 pt-1">
                 <button
                   onClick={() => setActiveView('change-password')}
-                  className="glass-panel-hover flex w-full items-center justify-between rounded-2xl px-4 py-3 text-xs font-semibold text-slate-100 transition group btn-press"
+                  className="glass-lite-hover flex w-full items-center justify-between rounded-2xl px-4 py-3 text-xs font-semibold text-slate-100 transition group btn-press"
                 >
                   <div className="flex items-center gap-2.5">
                     <div className="flex h-8 w-8 items-center justify-center rounded-xl border border-sky-400/25 bg-sky-500/10 text-sky-400 group-hover:bg-sky-400 group-hover:text-slate-950 transition">
@@ -170,7 +170,7 @@ export const AccountMenuModal: React.FC<AccountMenuModalProps> = ({
 
                 <button
                   onClick={() => setActiveView('confirm-logout')}
-                  className="glass-panel-hover flex w-full items-center justify-between rounded-2xl px-4 py-3 text-xs font-semibold text-slate-100 hover:border-rose-400/40 hover:bg-rose-500/10 hover:text-rose-200 transition group btn-press"
+                  className="glass-lite-hover flex w-full items-center justify-between rounded-2xl px-4 py-3 text-xs font-semibold text-slate-100 hover:border-rose-400/40 hover:bg-rose-500/10 hover:text-rose-200 transition group btn-press"
                 >
                   <div className="flex items-center gap-2.5">
                     <div className="flex h-8 w-8 items-center justify-center rounded-xl border border-rose-400/30 bg-rose-500/10 text-rose-300 group-hover:bg-rose-500/25 transition">

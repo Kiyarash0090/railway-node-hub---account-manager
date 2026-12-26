@@ -144,14 +144,14 @@ export const MetricsDashboard: React.FC = () => {
   );
 
   return (
-    <div className="space-y-5 pb-20 lg:pb-8 w-full max-w-full overflow-hidden">
+    <div className="stagger-in space-y-4 pb-24 lg:pb-10 w-full max-w-full overflow-hidden">
 
       {/* Header & Controls */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
         <div>
           <h1 className="text-base sm:text-xl font-black text-slate-100 flex items-center gap-2">
             <BarChart3 className="h-5 w-5 sm:h-6 sm:w-6 text-sky-400 shrink-0" />
-            <span>گزارش و نمودارهای مصرف منابع نودها</span>
+            <span>مصرف منابع</span>
           </h1>
           <p className="text-xs text-slate-400 mt-0.5">
             پایش لحظه‌ای مصرف پردازنده، حافظه رم و درخواست‌های ورودی به کانتینرها
@@ -179,7 +179,7 @@ export const MetricsDashboard: React.FC = () => {
 
           {/* Chart 1: CPU */}
           <div
-            className="rounded-2xl glass-panel glass-panel-hover p-4 sm:p-5 max-w-full overflow-hidden item-enter"
+            className="rounded-[20px] glass-lite p-4 sm:p-5 max-w-full overflow-hidden item-enter"
             style={{ animationDelay: '0ms' }}
           >
             <div className="flex items-center justify-between border-b border-white/[0.08] pb-3 mb-3">
@@ -203,7 +203,7 @@ export const MetricsDashboard: React.FC = () => {
 
           {/* Chart 2: RAM */}
           <div
-            className="rounded-2xl glass-panel glass-panel-hover p-4 sm:p-5 max-w-full overflow-hidden item-enter"
+            className="rounded-[20px] glass-lite p-4 sm:p-5 max-w-full overflow-hidden item-enter"
             style={{ animationDelay: '45ms' }}
           >
             <div className="flex items-center justify-between border-b border-white/[0.08] pb-3 mb-3">
@@ -235,7 +235,7 @@ export const MetricsDashboard: React.FC = () => {
 
           {/* Chart 3: Requests */}
           <div
-            className="rounded-2xl glass-panel glass-panel-hover p-4 sm:p-5 max-w-full overflow-hidden item-enter"
+            className="rounded-[20px] glass-lite p-4 sm:p-5 max-w-full overflow-hidden item-enter"
             style={{ animationDelay: '90ms' }}
           >
             <div className="flex items-center justify-between border-b border-white/[0.08] pb-3 mb-3">
@@ -255,7 +255,7 @@ export const MetricsDashboard: React.FC = () => {
 
           {/* Node Hardware Spec */}
           <div
-            className="rounded-2xl glass-panel glass-panel-hover p-4 sm:p-5 flex flex-col justify-between max-w-full overflow-hidden item-enter"
+            className="rounded-[20px] glass-lite p-4 sm:p-5 flex flex-col justify-between max-w-full overflow-hidden item-enter"
             style={{ animationDelay: '135ms' }}
           >
             <div>
@@ -305,7 +305,7 @@ export const MetricsDashboard: React.FC = () => {
       )}
 
       {/* Comparison Table */}
-      <div className="rounded-2xl glass-panel p-4 sm:p-5 max-w-full overflow-hidden">
+      <div className="rounded-[20px] glass-lite p-4 sm:p-5 max-w-full overflow-hidden">
         <h3 className="text-xs sm:text-sm font-bold text-slate-100 mb-3 flex items-center gap-2">
           <Activity className="h-4 w-4 text-sky-400 shrink-0" />
           <span>جدول مقایسه مصرف لحظه‌ای نودها</span>

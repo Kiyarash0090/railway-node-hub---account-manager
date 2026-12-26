@@ -1249,7 +1249,7 @@ const DeployModalInner: React.FC<DeployModalProps> = ({ isOpen, onClose }) => {
                 </p>
 
                 {/* Source mode switch */}
-                <SlidingPill activeKey={sourceMode} className="glass-panel grid grid-cols-2 gap-1.5 rounded-xl p-1">
+                <SlidingPill activeKey={sourceMode} className="glass-lite grid grid-cols-2 gap-1.5 rounded-xl p-1">
                   <button
                     type="button"
                     data-pill-key="folder"
@@ -1334,17 +1334,17 @@ const DeployModalInner: React.FC<DeployModalProps> = ({ isOpen, onClose }) => {
 
                 {sourceEntries && (
                   <div className="grid grid-cols-3 gap-2 text-center">
-                    <div className="glass-panel rounded-xl px-2 py-1.5">
+                    <div className="glass-lite rounded-xl px-2 py-1.5">
                       <div className="text-[10px] text-slate-400">تعداد فایل</div>
                       <div className="text-xs font-bold text-slate-100 tabular-nums">
                         {sourceEntries.filter((e) => !e.directory).length.toLocaleString('fa-IR')}
                       </div>
                     </div>
-                    <div className="glass-panel rounded-xl px-2 py-1.5">
+                    <div className="glass-lite rounded-xl px-2 py-1.5">
                       <div className="text-[10px] text-slate-400">حجم سورس</div>
                       <div className="text-xs font-bold text-slate-100 tabular-nums">{formatBytes(selectedSourceBytes)}</div>
                     </div>
-                    <div className="glass-panel rounded-xl px-2 py-1.5">
+                    <div className="glass-lite rounded-xl px-2 py-1.5">
                       <div className="text-[10px] text-slate-400">فشرده‌سازی</div>
                       <div className="text-xs font-bold text-emerald-400">gzip</div>
                     </div>
@@ -1495,7 +1495,7 @@ const DeployModalInner: React.FC<DeployModalProps> = ({ isOpen, onClose }) => {
                   </div>
                 )}
 
-                <details className="glass-panel rounded-xl px-2.5 py-2">
+                <details className="glass-lite rounded-xl px-2.5 py-2">
                   <summary className="cursor-pointer text-[10px] text-slate-400 hover:text-white">
                     یا با CLI خودتان آپلود کنید (railway up)
                   </summary>

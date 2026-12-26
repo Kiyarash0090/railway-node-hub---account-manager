@@ -322,8 +322,8 @@ interface HubDataContextType {
 interface HubUIContextType {
   activeAccountId: string; // 'all' or specific account id
   setActiveAccountId: (id: string) => void;
-  activeTab: 'dashboard' | 'accounts' | 'nodes' | 'metrics' | 'alerts';
-  setActiveTab: (tab: 'dashboard' | 'accounts' | 'nodes' | 'metrics' | 'alerts') => void;
+  activeTab: 'home' | 'accounts' | 'account' | 'settings' | 'metrics';
+  setActiveTab: (tab: 'home' | 'accounts' | 'account' | 'settings' | 'metrics') => void;
   theme: 'dark' | 'light';
   toggleTheme: () => void;
   // Mobile Back Button Navigation
@@ -366,7 +366,13 @@ const SERVICE_DEPLOY_DONE_TTL_MS = 60_000;
 /** A "running" job nobody can finish any more (tab closed mid-build) expires. */
 const DEPLOY_JOB_MAX_RUNNING_MS = 30 * 60_000;
 const SERVICE_DEPLOY_MAX_RUNNING_MS = 60 * 60_000;
-export const HUB_TABS = ['dashboard', 'accounts', 'nodes', 'metrics', 'alerts'] as const;
+export const HUB_TABS = ['home', 'accounts', 'account', 'settings', 'metrics'] as const;
+/** Pre-redesign tab ids persisted in localStorage map onto the new sections. */
+const LEGACY_TAB_MAP: Record<string, HubTab> = {
+  dashboard: 'home',
+  nodes: 'account',
+  alerts: 'home',
+};
 export type HubTab = (typeof HUB_TABS)[number];
 
 export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -390,8 +396,9 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const saved = localStorage.getItem(ACTIVE_TAB_STORAGE_KEY);
       if (saved && (HUB_TABS as readonly string[]).includes(saved)) return saved as HubTab;
+      if (saved && LEGACY_TAB_MAP[saved]) return LEGACY_TAB_MAP[saved];
     } catch (e) {}
-    return 'dashboard';
+    return 'home';
   });
 
   // Mobile Back Button & Tab Navigation History

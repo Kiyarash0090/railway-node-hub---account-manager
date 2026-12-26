@@ -106,6 +106,7 @@ export const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
   return (
     <div className="glass-canvas relative flex min-h-screen items-center justify-center overflow-hidden p-4 text-slate-100 antialiased selection:bg-sky-400/25 selection:text-white">
+      <div className="aurora-bg" aria-hidden="true" />
       <div className="pointer-events-none fixed inset-0 z-0" aria-hidden="true">
         <div
           className="absolute left-1/2 top-1/2 h-[540px] w-[540px] -translate-x-1/2 -translate-y-1/2 rounded-full"
