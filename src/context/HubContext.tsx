@@ -254,6 +254,17 @@ interface HubDataContextType {
   /** Live per-service telemetry history. Deliberately NOT part of persisted
    *  accounts: writing it there forced a full-state PUT every metrics tick. */
   serviceHistoryMetrics: Record<string, MetricDataPoint[]>;
+  /** Per-service telemetry fetch state, so the resources section can show a
+   *  skeleton instantly and an honest empty/error state per metric instead
+   *  of a blank chart while waiting for the 60s poll. */
+  serviceMetricsStatus: Record<string, 'loading' | 'ready' | 'error'>;
+  /** Fetch telemetry for one account's healthy services right now (priority
+   *  service first, the rest in parallel). Deduped per service and skipped
+   *  when data is <45s old unless force. */
+  refreshAccountMetrics: (
+    accountId: string,
+    opts?: { priorityServiceId?: string; force?: boolean }
+  ) => Promise<void>;
 
   // Account Actions
   /** Manual sync. Shares an in-flight sync of the same account instead of
@@ -387,6 +398,9 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [accounts, setAccounts] = useState<RailwayAccount[]>(INITIAL_ACCOUNTS);
   const [serviceHistoryMetrics, setServiceHistoryMetrics] = useState<
     Record<string, MetricDataPoint[]>
+  >({});
+  const [serviceMetricsStatus, setServiceMetricsStatus] = useState<
+    Record<string, 'loading' | 'ready' | 'error'>
   >({});
 
   // Both selections restore from localStorage so a refresh lands the user back
@@ -2049,9 +2063,13 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return stop;
   }, [isStreamingLogs, addLog]);
 
-  // Real Railway telemetry: poll CPU/memory/network for healthy services
-  // every 30s and store genuine values + history (replaces the old fake
-  // jitter that used to live in the log ticker above).
+  // Real Railway telemetry: CPU/memory/network history per healthy service
+  // of the account on screen. Fetched immediately when the account is
+  // opened/switched (not just on the 60s poll — waiting out the poll was
+  // why the resources section looked empty for up to a minute), priority
+  // service first and the rest in parallel (previously only the FIRST 6
+  // healthy services were ever polled, so a selected service beyond those
+  // never got data at all).
   const accountsRef = useRef(accounts);
   useEffect(() => {
     accountsRef.current = accounts;
@@ -2062,150 +2080,172 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const activeIdRef = useRef(activeAccountId);
   activeIdRef.current = activeAccountId;
 
-  useEffect(() => {
-    if (!stateReady) return;
+  const metricsInFlightRef = useRef<Map<string, Promise<void>>>(new Map());
+  const metricsFetchedAtRef = useRef<Map<string, number>>(new Map());
 
-    const pollRealMetrics = async () => {
-      // Only the account on screen needs live telemetry. Pulling metrics for
-      // every healthy service of all 25 accounts fired hundreds of Railway
-      // calls per cycle, which tripped the API's rate limit — and a
-      // rate-limited sync is what left the dashboard stale.
-      const visibleId = activeIdRef.current;
-      const targets: { acc: RailwayAccount; projectId: string; envId: string; srvId: string }[] = [];
-      for (const acc of accountsRef.current) {
-        if (!acc.token) continue;
-        if (visibleId !== 'all' && acc.id !== visibleId) continue;
-        for (const p of acc.projects || []) {
-          if (p.isDeletedOnRailway) continue;
-          for (const s of p.services || []) {
-            if (s.status !== 'healthy') continue;
-            targets.push({ acc, projectId: p.id, envId: p.defaultEnvironmentId || '', srvId: s.id });
-          }
-        }
-      }
-      if (targets.length === 0) return;
+  const fetchServiceMetrics = useCallback(
+    (
+      t: { acc: RailwayAccount; projectId: string; envId: string; srvId: string },
+      priority: boolean
+    ): Promise<void> => {
+      const existing = metricsInFlightRef.current.get(t.srvId);
+      if (existing) return existing;
 
-      const endDate = new Date();
-      const startDate = new Date(endDate.getTime() - 30 * 60 * 1000);
+      const run = (async () => {
+        setServiceMetricsStatus((prev) =>
+          prev[t.srvId] === 'loading' ? prev : { ...prev, [t.srvId]: 'loading' }
+        );
+        try {
+          const endDate = new Date();
+          const startDate = new Date(endDate.getTime() - 30 * 60 * 1000);
+          const res = await getRailwayServiceMetrics({
+            token: t.acc.token,
+            measurements: [
+              'CPU_USAGE',
+              'CPU_LIMIT',
+              'MEMORY_USAGE_GB',
+              'MEMORY_LIMIT_GB',
+              'NETWORK_RX_GB',
+              'NETWORK_TX_GB',
+            ],
+            startDate: startDate.toISOString(),
+            endDate: endDate.toISOString(),
+            serviceId: t.srvId,
+            projectId: t.projectId,
+            environmentId: t.envId || undefined,
+            sampleRateSeconds: 120,
+            priority,
+          });
+          const rows = res?.data?.metrics;
+          if (!Array.isArray(rows)) throw new Error('metrics unavailable');
+          metricsFetchedAtRef.current.set(t.srvId, Date.now());
 
-      await Promise.all(
-        targets.slice(0, 6).map(async (t) => {
-          try {
-            const res = await getRailwayServiceMetrics({
-              token: t.acc.token,
-              measurements: [
-                'CPU_USAGE',
-                'CPU_LIMIT',
-                'MEMORY_USAGE_GB',
-                'MEMORY_LIMIT_GB',
-                'NETWORK_RX_GB',
-                'NETWORK_TX_GB',
-              ],
-              startDate: startDate.toISOString(),
-              endDate: endDate.toISOString(),
-              serviceId: t.srvId,
-              projectId: t.projectId,
-              environmentId: t.envId || undefined,
-              sampleRateSeconds: 120,
+          const toMs = (ts: number) => (ts > 1e12 ? ts : ts * 1000);
+          const series = (m: string): { ts: number; value: number }[] => {
+            const row = rows.find((r: any) => r?.measurement === m);
+            const values = Array.isArray(row?.values) ? row.values : [];
+            return values
+              .filter((v: any) => Number.isFinite(v?.ts) && Number.isFinite(v?.value))
+              .map((v: any) => ({ ts: toMs(v.ts), value: v.value }))
+              .sort((a: {ts:number}, b: {ts:number}) => a.ts - b.ts);
+          };
+          const cpuVals = series('CPU_USAGE');
+          const cpuLimitVals = series('CPU_LIMIT');
+          const memVals = series('MEMORY_USAGE_GB');
+          const memLimitVals = series('MEMORY_LIMIT_GB');
+          const rxVals = series('NETWORK_RX_GB');
+          const txVals = series('NETWORK_TX_GB');
+
+          const fmtTime = (ms: number) =>
+            new Date(ms).toLocaleTimeString('en-US', {
+              hour12: false,
+              hour: '2-digit',
+              minute: '2-digit',
+              second: '2-digit',
             });
-            const rows = res?.data?.metrics;
-            if (!Array.isArray(rows) || rows.length === 0) return;
+          // CPU_USAGE/CPU_LIMIT are both in vCPU: a mostly-idle service uses
+          // e.g. 0.02 of an 8-vCPU limit = 0.25%. Rounding to a whole percent
+          // (the old code) zeroed that out — the chart showed RAM only.
+          // Keep two decimals; the chart scales to the data peak.
+          const toPct = (usage: number, limit: number | null) => {
+            let pct: number;
+            if (limit !== null && limit > 0) pct = (usage / limit) * 100;
+            else pct = usage <= 1.5 ? usage * 100 : usage;
+            return Math.max(0, Math.min(100, Math.round(pct * 100) / 100));
+          };
+          const lastVal = (arr: { value: number }[]) =>
+            arr.length ? arr[arr.length - 1].value : null;
 
-            const series = (m: string): { ts: number; value: number }[] => {
-              const row = rows.find((r: any) => r?.measurement === m);
-              return Array.isArray(row?.values) ? row.values : [];
+          // Each measurement carries its OWN timestamps; joining series by
+          // exact ts (the old code) dropped CPU at every memory timestamp
+          // and vice versa whenever Railway aligned them differently.
+          // Forward-fill instead: value at t = last sample at or before t
+          // (or the first sample when t precedes the series).
+          const makeCursor = (arr: { ts: number; value: number }[]) => {
+            let i = -1;
+            return (ts: number) => {
+              while (i + 1 < arr.length && arr[i + 1].ts <= ts) i += 1;
+              const cur = i >= 0 ? arr[i] : arr[0];
+              const prev = i > 0 ? arr[i - 1] : undefined;
+              return { cur, prev };
             };
-            const cpuVals = series('CPU_USAGE');
-            const cpuLimitVals = series('CPU_LIMIT');
-            const memVals = series('MEMORY_USAGE_GB');
-            const memLimitVals = series('MEMORY_LIMIT_GB');
-            const rxVals = series('NETWORK_RX_GB');
-            const txVals = series('NETWORK_TX_GB');
+          };
+          const cpuAt = makeCursor(cpuVals);
+          const cpuLimitAt = makeCursor(cpuLimitVals);
+          const memAt = makeCursor(memVals);
+          const rxAt = makeCursor(rxVals);
+          const txAt = makeCursor(txVals);
+          const lastCpuLimit = lastVal(cpuLimitVals);
 
-            const toMs = (ts: number) => (ts > 1e12 ? ts : ts * 1000);
-            const fmtTime = (ms: number) =>
-              new Date(ms).toLocaleTimeString('en-US', {
-                hour12: false,
-                hour: '2-digit',
-                minute: '2-digit',
-                second: '2-digit',
-              });
-            // usage/limit share units (both raw or both GB) → ratio is exact.
-            const toPct = (usage: number, limit: number | null) => {
-              let pct: number;
-              if (limit !== null && limit > 0) pct = (usage / limit) * 100;
-              else pct = usage <= 1.5 ? usage * 100 : usage;
-              return Math.max(0, Math.min(100, Math.round(pct)));
+          // NETWORK_*_GB are cumulative counters: chart the rate between
+          // samples (KB/s), not the ever-growing total.
+          const rateKBs = (
+            cur: { ts: number; value: number } | undefined,
+            prev: { ts: number; value: number } | undefined
+          ) => {
+            if (!cur || !prev || cur.ts <= prev.ts) return 0;
+            const deltaGB = cur.value - prev.value;
+            if (deltaGB <= 0) return 0;
+            return Math.round(((deltaGB * 1024 * 1024) / ((cur.ts - prev.ts) / 1000)) * 10) / 10;
+          };
+
+          const tsSet = new Set<number>([
+            ...cpuVals.map((v) => v.ts),
+            ...memVals.map((v) => v.ts),
+          ]);
+          const tsList = [...tsSet].sort((a, b) => a - b).slice(-30);
+
+          const history: MetricDataPoint[] = tsList.map((ts) => {
+            const cpu = cpuAt(ts).cur;
+            const lim = cpuLimitAt(ts).cur?.value ?? lastCpuLimit;
+            const mem = memAt(ts).cur;
+            const rx = rxAt(ts);
+            const tx = txAt(ts);
+            return {
+              time: fmtTime(ts),
+              cpu: cpu ? toPct(cpu.value, lim) : 0,
+              memory: mem ? Math.round(mem.value * 1024) : 0,
+              networkIn: rateKBs(rx.cur, rx.prev),
+              networkOut: rateKBs(tx.cur, tx.prev),
+              requests: 0,
             };
-            const lastVal = (arr: { value: number }[]) => (arr.length ? arr[arr.length - 1].value : null);
+          });
 
-            const cpuLimitByTs = new Map(cpuLimitVals.map((v) => [v.ts, v.value]));
-            const lastCpuLimit = lastVal(cpuLimitVals);
-            const memByTs = new Map(memVals.map((v) => [v.ts, v.value]));
-            const rxByTs = new Map(rxVals.map((v) => [v.ts, v.value]));
-            const txByTs = new Map(txVals.map((v) => [v.ts, v.value]));
+          const lastCpu = lastVal(cpuVals);
+          const lastMem = lastVal(memVals);
+          const lastMemLimit = lastVal(memLimitVals);
+          const cpuPct = lastCpu === null ? null : toPct(lastCpu, lastCpuLimit);
 
-            const tsSet = new Set<number>([...cpuVals.map((v) => v.ts), ...memVals.map((v) => v.ts)]);
-            const tsList = [...tsSet].sort((a, b) => a - b);
-            const cpuByTs = new Map(cpuVals.map((v) => [v.ts, v.value]));
+          if (history.length > 0) {
+            setServiceHistoryMetrics((prev) => {
+              const existingPts = prev[t.srvId];
+              const lastNew = history[history.length - 1];
+              const lastOld = existingPts?.[existingPts.length - 1];
+              if (
+                existingPts &&
+                existingPts.length === history.length &&
+                lastOld?.time === lastNew.time &&
+                lastOld?.cpu === lastNew.cpu &&
+                lastOld?.memory === lastNew.memory
+              ) {
+                return prev;
+              }
+              const next = { ...prev, [t.srvId]: history };
+              const keys = Object.keys(next);
+              if (keys.length > 300) {
+                for (const key of keys.slice(0, keys.length - 300)) delete next[key];
+              }
+              return next;
+            });
+          }
 
-            const history: MetricDataPoint[] = tsList
-              .slice(-20)
-              .map((ts) => {
-                const usage = cpuByTs.get(ts);
-                const lim = cpuLimitByTs.get(ts) ?? lastCpuLimit;
-                return {
-                  time: fmtTime(toMs(ts)),
-                  cpu: usage === undefined ? 0 : toPct(usage, lim),
-                  memory: Math.round((memByTs.get(ts) ?? 0) * 1024),
-                  networkIn: Math.round((rxByTs.get(ts) ?? 0) * 1024),
-                  networkOut: Math.round((txByTs.get(ts) ?? 0) * 1024),
-                  requests: 0,
-                };
-              })
-              .filter((p) => p.cpu > 0 || p.memory > 0);
-
-            const lastCpu = lastVal(cpuVals);
-            const lastMem = lastVal(memVals);
-            const lastMemLimit = lastVal(memLimitVals);
-            const cpuPct = lastCpu === null ? null : toPct(lastCpu, lastCpuLimit);
-
-            // History goes to non-persisted state: writing it into accounts
-            // forced a full-state PUT on every 60s metrics tick.
-            if (history.length > 0) {
-              setServiceHistoryMetrics((prev) => {
-                const existing = prev[t.srvId];
-                const lastNew = history[history.length - 1];
-                const lastOld = existing?.[existing.length - 1];
-                if (
-                  existing &&
-                  existing.length === history.length &&
-                  lastOld?.time === lastNew.time &&
-                  lastOld?.cpu === lastNew.cpu &&
-                  lastOld?.memory === lastNew.memory
-                ) {
-                  return prev;
-                }
-                const next = { ...prev, [t.srvId]: history };
-                // Bound the map: drop oldest-inserted entries past 300
-                // services (deleted services would otherwise linger forever).
-                const keys = Object.keys(next);
-                if (keys.length > 300) {
-                  for (const key of keys.slice(0, keys.length - 300)) delete next[key];
-                }
-                return next;
-              });
-            }
-
-            // Instantaneous cpu/memory stay on the service (cards show them
-            // after reload), but only touch accounts when they actually
-            // changed — an unchanged tick must not re-render or PUT.
-            const nextCpu = cpuPct;
-            const nextMem = lastMem !== null ? Math.round(lastMem * 1024) : null;
-            const nextMemLimit =
-              lastMemLimit !== null && lastMemLimit > 0
-                ? Math.round(lastMemLimit * 1024)
-                : null;
+          const nextCpu = cpuPct;
+          const nextMem = lastMem !== null ? Math.round(lastMem * 1024) : null;
+          const nextMemLimit =
+            lastMemLimit !== null && lastMemLimit > 0
+              ? Math.round(lastMemLimit * 1024)
+              : null;
+          if (nextCpu !== null || nextMem !== null || nextMemLimit !== null) {
             syncOriginChangeRef.current = true;
             setAccounts((prev) => {
               let anyChanged = false;
@@ -2240,23 +2280,88 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               });
               return anyChanged ? next : prev;
             });
-          } catch {
-            // A failed metrics pull for one service must not break the poll.
           }
-        })
-      );
-    };
+          setServiceMetricsStatus((prev) => ({ ...prev, [t.srvId]: 'ready' }));
+        } catch {
+          setServiceMetricsStatus((prev) => ({ ...prev, [t.srvId]: 'error' }));
+        } finally {
+          metricsInFlightRef.current.delete(t.srvId);
+        }
+      })();
 
-    pollRealMetrics();
-    // 60s: metrics charts do not need 30s granularity, and halving this was
-    // the single biggest reduction in Railway calls. Visibility-gated
-    // with catch-up when a full interval was missed while hidden (before,
-    // returning to the tab waited out the rest of the interval).
-    const stop = startVisibilityGatedPoll(pollRealMetrics, 60_000, {
-      catchUp: 'ifMissed',
-    });
+      metricsInFlightRef.current.set(t.srvId, run);
+      return run;
+    },
+    []
+  );
+
+  const refreshAccountMetrics = useCallback(
+    async (
+      accountId: string,
+      opts?: { priorityServiceId?: string; force?: boolean }
+    ): Promise<void> => {
+      const acc = accountsRef.current.find((a) => a.id === accountId);
+      if (!acc?.token) return;
+      const targets: { acc: RailwayAccount; projectId: string; envId: string; srvId: string }[] =
+        [];
+      for (const p of acc.projects || []) {
+        if (p.isDeletedOnRailway || !p.isExternal) continue;
+        for (const srv of p.services || []) {
+          if (srv.status !== 'healthy') continue;
+          targets.push({
+            acc,
+            projectId: p.id,
+            envId: p.defaultEnvironmentId || '',
+            srvId: srv.id,
+          });
+        }
+      }
+      if (targets.length === 0) return;
+      // Selected service first; the rest follow in parallel (pool of 6,
+      // server-side global cap still bounds total Railway calls).
+      targets.sort((a, b) =>
+        a.srvId === opts?.priorityServiceId ? -1 : b.srvId === opts?.priorityServiceId ? 1 : 0
+      );
+      const now = Date.now();
+      const due = targets.filter((t) => {
+        if (opts?.force) return true;
+        const fetchedAt = metricsFetchedAtRef.current.get(t.srvId) || 0;
+        // Priority service refreshes sooner; others ride the 45s cache so
+        // opening the section repeatedly does not refetch everything.
+        const ttl = t.srvId === opts?.priorityServiceId ? 15_000 : 45_000;
+        return now - fetchedAt > ttl;
+      });
+      const pool = new BoundedPool(6);
+      await Promise.all(
+        due.map((t) =>
+          pool.run(
+            () => fetchServiceMetrics(t, t.srvId === opts?.priorityServiceId),
+            t.srvId === opts?.priorityServiceId ? 1 : 0
+          )
+        )
+      );
+    },
+    [fetchServiceMetrics]
+  );
+
+  // Immediate fetch when the account on screen changes (and on first load),
+  // then a 60s visibility-gated poll to keep it fresh.
+  useEffect(() => {
+    if (!stateReady || !activeAccountId) return;
+    void refreshAccountMetrics(activeAccountId);
+  }, [stateReady, activeAccountId, refreshAccountMetrics]);
+
+  useEffect(() => {
+    if (!stateReady) return;
+    const stop = startVisibilityGatedPoll(
+      () => {
+        if (activeIdRef.current) void refreshAccountMetrics(activeIdRef.current);
+      },
+      60_000,
+      { catchUp: 'ifMissed' }
+    );
     return stop;
-  }, [stateReady]);
+  }, [stateReady, refreshAccountMetrics]);
 
   // Live deployment status for cards: while a service's build is actually
   // running on Railway, read the real status every few seconds and attach it
@@ -2445,6 +2550,8 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       serviceDeployStates,
       setServiceDeployState,
       serviceHistoryMetrics,
+      serviceMetricsStatus,
+      refreshAccountMetrics,
       syncAccountProjects,
       addAccount,
       updateAccount,
@@ -2482,6 +2589,8 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       serviceDeployStates,
       setServiceDeployState,
       serviceHistoryMetrics,
+      serviceMetricsStatus,
+      refreshAccountMetrics,
       syncAccountProjects,
       addAccount,
       updateAccount,

@@ -1,29 +1,59 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   BarChart3,
   Cpu,
   HardDrive,
   Activity,
   Server,
+  RefreshCw,
 } from 'lucide-react';
 import { useHubData } from '../context/HubContext';
 import { MetricDataPoint, RailwayAccount } from '../types';
 import { accountServices } from './glass';
 import { ServiceIcon, isIconUrl } from './ServiceIcon';
 
+type ChartPoint = MetricDataPoint & { network?: number };
+
 interface AreaChartProps {
-  data: MetricDataPoint[];
-  dataKey: 'cpu' | 'memory' | 'requests';
+  data: ChartPoint[];
+  dataKey: 'cpu' | 'memory' | 'network';
   color: string;
   maxValue: number;
   unit: string;
+  status?: 'loading' | 'ready' | 'error';
+  decimals?: number;
 }
 
-const AreaChart = React.memo<AreaChartProps>(({ data, dataKey, color, maxValue, unit }) => {
+const AreaChart = React.memo<AreaChartProps>(
+  ({ data, dataKey, color, maxValue, unit, status, decimals = 0 }) => {
     if (!data || data.length === 0) {
+      if (status === 'error') {
+        return (
+          <div className="flex h-36 sm:h-40 items-center justify-center text-xs text-rose-300/90 px-4 text-center">
+            دریافت داده این سرویس از Railway ناموفق بود؛ با دکمه به‌روزرسانی دوباره تلاش کن.
+          </div>
+        );
+      }
+      if (status === 'ready') {
+        return (
+          <div className="flex h-36 sm:h-40 items-center justify-center text-xs text-slate-400 px-4 text-center">
+            برای این سرویس در ۳۰ دقیقه اخیر داده‌ای ثبت نشده است.
+          </div>
+        );
+      }
+      // Skeleton immediately, instead of a blank chart while fetching.
       return (
-        <div className="flex h-36 sm:h-40 items-center justify-center text-xs text-slate-400">
-          در حال دریافت داده‌های تله‌متری...
+        <div className="h-36 sm:h-40 flex flex-col justify-end gap-2" aria-label="در حال دریافت">
+          <div className="flex items-end gap-1.5 h-24 px-1">
+            {[35, 55, 42, 68, 50, 78, 60, 88, 64, 74, 52, 82].map((h, i) => (
+              <div
+                key={i}
+                className="flex-1 rounded-t-md bg-white/[0.07] animate-pulse"
+                style={{ height: `${h}%`, animationDelay: `${i * 70}ms` }}
+              />
+            ))}
+          </div>
+          <div className="text-center text-[11px] text-slate-400">در حال دریافت داده‌های تله‌متری…</div>
         </div>
       );
     }
@@ -52,8 +82,11 @@ const AreaChart = React.memo<AreaChartProps>(({ data, dataKey, color, maxValue, 
         <div className="flex items-center justify-between mb-2">
           <span className="text-xs text-slate-400">مقدار لحظه‌ای</span>
           <span className="font-mono tabular-nums text-base sm:text-lg font-bold text-slate-100">
-            {latestVal}
+            {latestVal.toFixed(decimals)}
             <span className="text-xs font-normal text-slate-400 mr-1">{unit}</span>
+            {status === 'loading' && (
+              <RefreshCw className="inline h-3 w-3 mr-2 animate-spin text-slate-400" />
+            )}
           </span>
         </div>
 
@@ -118,12 +151,13 @@ const AreaChart = React.memo<AreaChartProps>(({ data, dataKey, color, maxValue, 
         </div>
       </div>
     );
-});
+  }
+);
 
 /** مصرف منابع, shown only inside the account page and scoped to that
  *  account's services (the standalone metrics section was removed). */
 export const AccountResources: React.FC<{ account: RailwayAccount }> = ({ account }) => {
-  const { serviceHistoryMetrics } = useHubData();
+  const { serviceHistoryMetrics, serviceMetricsStatus, refreshAccountMetrics } = useHubData();
   const services = useMemo(() => accountServices(account), [account]);
   const [selectedServiceId, setSelectedServiceId] = useState<string>('');
 
@@ -135,6 +169,34 @@ export const AccountResources: React.FC<{ account: RailwayAccount }> = ({ accoun
     (currentService && serviceHistoryMetrics[currentService.id]) ||
     currentService?.historyMetrics ||
     [];
+  const currentStatus = currentService ? serviceMetricsStatus[currentService.id] : undefined;
+
+  // Fetch as soon as the section/account/service is shown — selected
+  // service first, the rest in parallel — instead of waiting for the
+  // 60s background poll. Fresh data (<45s) is served from cache.
+  useEffect(() => {
+    void refreshAccountMetrics(account.id, { priorityServiceId: currentService?.id });
+  }, [account.id, currentService?.id, refreshAccountMetrics]);
+
+  // Charts scale to the data peak, not the plan limit: 180MB used of an
+  // 8GB limit (or 0.25% CPU of 8 vCPU) is a flat line on a limit scale,
+  // which read as "only RAM shows / CPU is empty".
+  const peak = (key: 'cpu' | 'memory') =>
+    currentHistory.reduce((m, pt) => Math.max(m, pt[key] || 0), 0);
+  const cpuMax = Math.max(1, Math.ceil(peak('cpu') * 1.3 * 10) / 10);
+  const memMax = Math.max(64, Math.ceil(peak('memory') * 1.3));
+  const networkHistory = useMemo(
+    () =>
+      currentHistory.map((pt) => ({
+        ...pt,
+        network: Math.round(((pt.networkIn || 0) + (pt.networkOut || 0)) * 10) / 10,
+      })),
+    [currentHistory]
+  );
+  const netMax = Math.max(
+    10,
+    Math.ceil(networkHistory.reduce((m, pt) => Math.max(m, pt.network || 0), 0) * 1.3)
+  );
 
   return (
     <section id="account-resources" className="scroll-mt-24 space-y-4 w-full max-w-full overflow-hidden">
@@ -147,11 +209,27 @@ export const AccountResources: React.FC<{ account: RailwayAccount }> = ({ accoun
             <span>مصرف منابع</span>
           </h2>
           <p className="text-xs text-slate-400 mt-0.5">
-            پایش لحظه‌ای مصرف پردازنده، حافظه رم و درخواست‌های ورودی سرویس‌های همین اکانت
+            پایش لحظه‌ای مصرف پردازنده، حافظه رم و ترافیک شبکه سرویس‌های همین اکانت
           </p>
         </div>
 
-        <div className="w-full sm:w-auto">
+        <div className="w-full sm:w-auto flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() =>
+              void refreshAccountMetrics(account.id, {
+                priorityServiceId: currentService?.id,
+                force: true,
+              })
+            }
+            className="btn-glass flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold shrink-0"
+            title="به‌روزرسانی مصرف منابع"
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 ${currentStatus === 'loading' ? 'animate-spin' : ''}`}
+            />
+            به‌روزرسانی
+          </button>
           <select
             value={currentService?.id || ''}
             onChange={(e) => setSelectedServiceId(e.target.value)}
@@ -187,11 +265,11 @@ export const AccountResources: React.FC<{ account: RailwayAccount }> = ({ accoun
               </div>
 
               <span className="text-[10px] font-mono tabular-nums text-slate-400 shrink-0">
-                Max: 100%
+                مقیاس: {cpuMax}%
               </span>
             </div>
 
-            <AreaChart data={currentHistory} dataKey="cpu" color="#8fb347" maxValue={100} unit="%" />
+            <AreaChart data={currentHistory} dataKey="cpu" color="#8fb347" maxValue={cpuMax} unit="%" status={currentStatus} decimals={2} />
           </div>
 
           {/* Chart 2: RAM */}
@@ -221,8 +299,9 @@ export const AccountResources: React.FC<{ account: RailwayAccount }> = ({ accoun
               data={currentHistory}
               dataKey="memory"
               color="#818CF8"
-              maxValue={currentService.memoryLimit || 512}
+              maxValue={memMax}
               unit="MB"
+              status={currentStatus}
             />
           </div>
 
@@ -237,13 +316,13 @@ export const AccountResources: React.FC<{ account: RailwayAccount }> = ({ accoun
                   <Activity className="h-4 w-4" />
                 </div>
                 <div className="min-w-0">
-                  <h3 className="text-xs font-bold text-slate-100 truncate">درخواست‌های ورودی (Req / sec)</h3>
-                  <span className="text-[10px] text-slate-400">ترافیک لایو HTTP</span>
+                  <h3 className="text-xs font-bold text-slate-100 truncate">ترافیک شبکه (ورودی + خروجی)</h3>
+                  <span className="text-[10px] text-slate-400">نرخ لحظه‌ای از شمارنده‌های Railway</span>
                 </div>
               </div>
             </div>
 
-            <AreaChart data={currentHistory} dataKey="requests" color="#34D399" maxValue={60} unit="req/s" />
+            <AreaChart data={networkHistory} dataKey="network" color="#34D399" maxValue={netMax} unit="KB/s" status={currentStatus} decimals={1} />
           </div>
 
           {/* Node Hardware Spec */}
@@ -353,7 +432,7 @@ export const AccountResources: React.FC<{ account: RailwayAccount }> = ({ accoun
                         {s.status === 'healthy' ? 'آنلاین' : s.status === 'stopped' ? 'متوقف' : 'خطا'}
                       </span>
                     </td>
-                    <td className="py-2.5 px-2 font-mono tabular-nums text-sky-300 font-semibold">{s.cpuUsage}%</td>
+                    <td className="py-2.5 px-2 font-mono tabular-nums text-sky-300 font-semibold">{s.cpuUsage.toFixed(s.cpuUsage < 10 ? 2 : 1)}%</td>
                     <td className="py-2.5 px-2 font-mono tabular-nums text-slate-200 font-semibold">
                       {s.memoryUsage}MB
                     </td>

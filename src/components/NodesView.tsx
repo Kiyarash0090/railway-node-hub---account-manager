@@ -603,7 +603,7 @@ const ServiceCard = React.memo<ServiceCardProps>(
               <div>
                 <div className="flex justify-between text-slate-400 mb-1 text-[10px]">
                   <span>مصرف CPU</span>
-                  <span className="font-mono tabular-nums text-sky-300 font-bold">{srv.cpuUsage}%</span>
+                  <span className="font-mono tabular-nums text-sky-300 font-bold">{srv.cpuUsage.toFixed(srv.cpuUsage < 10 ? 2 : 1)}%</span>
                 </div>
                 <div className="h-1.5 w-full rounded-full bg-white/[0.08] overflow-hidden">
                   <div

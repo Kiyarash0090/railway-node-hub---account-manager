@@ -2745,9 +2745,14 @@ async function startServer() {
     'DISK_USAGE_GB',
   ]);
 
+  // Short-TTL cache: the resources section + 60s poll can ask for the same
+  // service repeatedly; one upstream call per service per ~45s is enough.
+  const metricsCache = new Map<string, { at: number; status: number; data: any }>();
+  const METRICS_CACHE_TTL_MS = 45_000;
+
   app.post('/api/railway/metrics', async (req, res) => {
     try {
-      const { token, measurements, startDate, endDate, serviceId, projectId, environmentId, sampleRateSeconds } =
+      const { token, measurements, startDate, endDate, serviceId, projectId, environmentId, sampleRateSeconds, priority } =
         req.body;
       if (!token || !Array.isArray(measurements) || measurements.length === 0 || !startDate) {
         return res.status(400).json({ error: 'token, measurements[] and startDate are required' });
@@ -2794,28 +2799,60 @@ async function startServer() {
         }
       `;
 
-      const response = await fetch('https://backboard.railway.app/graphql/v2', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token.trim()}`,
-        },
-        body: JSON.stringify({
-          query,
-          variables: {
-            measurements: clean,
-            startDate: cappedStartDate,
-            endDate: endDate || undefined,
-            serviceId: serviceId || undefined,
-            projectId: projectId || undefined,
-            environmentId: environmentId || undefined,
-            sampleRateSeconds: sampleRateSeconds ? clampLimit(sampleRateSeconds, 120, 86_400) : undefined,
-          },
-        }),
-      });
+      // Cache key buckets the window end to 30s so repeat asks for the
+      // same service/window hit instead of refetching; token only as hash.
+      const windowMs = Math.max(0, endMs - new Date(cappedStartDate).getTime());
+      const cacheKey = [
+        createHash('sha256').update(String(token).trim()).digest('hex').slice(0, 16),
+        serviceId || '',
+        projectId || '',
+        environmentId || '',
+        clean.slice().sort().join(','),
+        Math.round(windowMs / 60_000),
+        Math.floor(endMs / 30_000),
+        sampleRateSeconds || '',
+      ].join('|');
+      const cached = metricsCache.get(cacheKey);
+      if (cached && Date.now() - cached.at < METRICS_CACHE_TTL_MS) {
+        return res.status(cached.status).json(cached.data);
+      }
 
-      const data = await response.json();
-      return res.status(response.status).json(data);
+      // Through the same global pool as sync (metrics used to bypass it
+      // with no timeout at all, so a slow Railway response hung the
+      // section); the selected service jumps the queue.
+      const { status, data } = await globalSyncPool.run(async () => {
+        const response = await fetch('https://backboard.railway.app/graphql/v2', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${token.trim()}`,
+          },
+          body: JSON.stringify({
+            query,
+            variables: {
+              measurements: clean,
+              startDate: cappedStartDate,
+              endDate: endDate || undefined,
+              serviceId: serviceId || undefined,
+              projectId: projectId || undefined,
+              environmentId: environmentId || undefined,
+              sampleRateSeconds: sampleRateSeconds ? clampLimit(sampleRateSeconds, 120, 86_400) : undefined,
+            },
+          }),
+          signal: AbortSignal.timeout(15_000),
+        });
+        return { status: response.status, data: await response.json() };
+      }, priority ? 1 : 0);
+
+      if (status === 200 && !data?.errors) {
+        metricsCache.set(cacheKey, { at: Date.now(), status, data });
+        if (metricsCache.size > 300) {
+          for (const key of [...metricsCache.keys()].slice(0, metricsCache.size - 300)) {
+            metricsCache.delete(key);
+          }
+        }
+      }
+      return res.status(status).json(data);
     } catch (err: any) {
       return res.status(500).json({ error: err.message || 'Failed to fetch metrics' });
     }

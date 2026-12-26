@@ -1,3 +1,27 @@
+# Railway Node Hub — Resource-usage data: fast + CPU/network fixed
+
+- **Immediate fetch:** telemetry for the account on screen is fetched as
+  soon as the account/section opens (selected service first, the rest in
+  parallel, pool of 6) instead of waiting for the 60s background poll.
+  Previously only the first 6 healthy services were ever polled, so a
+  selected service beyond those never received data. Skeleton shows
+  instantly; per-metric empty/error states are honest; manual refresh
+  button added. Client cache 45s (15s for the selected service) +
+  server cache 45s per service/window; metrics calls now go through the
+  global 16-call upstream pool with a 15s timeout (they bypassed it with
+  no timeout before).
+- **CPU was rounded away:** CPU % is usage/limit in vCPU (e.g. 0.11/8 =
+  1.38%, idle services ~0.25%); rounding to whole percent zeroed it, and
+  the chart was scaled to 100% / RAM to the full plan limit, so only RAM
+  was visible. Now two-decimal CPU and charts scale to the data peak.
+- **Series join fixed:** each measurement has its own timestamps; joining
+  by exact timestamp dropped CPU at memory timestamps. Forward-fill now.
+- **Network chart:** the old requests chart was hardcoded 0. It now shows
+  real network rate (KB/s) derived from the cumulative NETWORK_RX/TX_GB
+  counters.
+
+---
+
 # Railway Node Hub — Parallel refresh, add-account popup, in-account resources
 
 - **Add account is a popup:** «افزودن اکانت» (accounts tab, header menu,

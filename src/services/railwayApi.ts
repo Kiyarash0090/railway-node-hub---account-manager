@@ -678,12 +678,15 @@ export async function getRailwayServiceMetrics(params: {
   projectId?: string;
   environmentId?: string;
   sampleRateSeconds?: number;
+  /** Selected service: jump the server-side upstream queue. */
+  priority?: boolean;
 }) {
   try {
     const res = await fetch('/api/railway/metrics', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(params),
+      signal: AbortSignal.timeout(20_000),
     });
     return await res.json();
   } catch (err: any) {
