@@ -164,7 +164,7 @@ export const AccountCard = React.memo<AccountCardProps>(({ acc, serviceCount, id
       aria-current={isActive ? 'true' : undefined}
       className={`glass-lite glass-lite-hover item-enter w-full cursor-pointer rounded-[22px] p-4 text-right ${
         isActive
-          ? 'shadow-[0_0_0_2px_rgba(163,230,53,0.75),0_0_24px_rgba(132,204,22,0.22)]'
+          ? 'glass-lite-active shadow-[0_0_0_2px_rgba(163,230,53,0.75),0_0_24px_rgba(132,204,22,0.22)]'
           : ''
       }`}
     >
@@ -189,7 +189,7 @@ export const AccountCard = React.memo<AccountCardProps>(({ acc, serviceCount, id
         ) : (
           <>
             <span
-              className={`min-w-0 truncate text-[14.5px] font-bold ${depleted ? 'text-rose-200' : 'text-slate-50'}`}
+              className={`min-w-0 flex-1 truncate text-[14.5px] font-bold ${depleted ? 'text-rose-200' : 'text-slate-50'}`}
             >
               {acc.name}
             </span>
@@ -207,13 +207,6 @@ export const AccountCard = React.memo<AccountCardProps>(({ acc, serviceCount, id
             >
               <Pencil className="h-3.5 w-3.5" />
             </button>
-            <span className="flex-1" />
-            {isActive && (
-              <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-lime-300/60 bg-lime-400/20 px-2 py-0.5 text-[11px] font-bold text-lime-200">
-                <span className="h-1.5 w-1.5 rounded-full bg-lime-300" />
-                اکانت فعال
-              </span>
-            )}
           </>
         )}
         <button
@@ -230,6 +223,14 @@ export const AccountCard = React.memo<AccountCardProps>(({ acc, serviceCount, id
         >
           <Pin className="h-3.5 w-3.5" fill={acc.pinned ? 'currentColor' : 'none'} />
         </button>
+      </div>
+      <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+        {isActive && (
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-lime-300/60 bg-lime-400/20 px-2 py-0.5 text-[11px] font-bold text-lime-200">
+            <span className="h-1.5 w-1.5 rounded-full bg-lime-300" />
+            اکانت فعال
+          </span>
+        )}
         <span className="chip-plan shrink-0">{trialLabel}</span>
         {isTrial && (
           <button
