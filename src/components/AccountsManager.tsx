@@ -16,7 +16,7 @@ export const AccountsManager: React.FC<{ onOpenAddAccount: () => void }> = ({
   onOpenAddAccount,
 }) => {
   const { accounts, refreshAccountBalances, isSyncingProjects } = useHubData();
-  const { setActiveAccountId, setActiveTab } = useHubUI();
+  const { activeAccountId, setActiveAccountId, setActiveTab } = useHubUI();
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -55,8 +55,11 @@ export const AccountsManager: React.FC<{ onOpenAddAccount: () => void }> = ({
         );
       })
       .sort((a, b) => {
-        // Pinned accounts always come first; the chosen sort applies
-        // within the pinned group and within the unpinned group.
+        // The active account always comes first, then pinned accounts;
+        // the chosen sort applies within each group.
+        const aActive = a.id === activeAccountId ? 0 : 1;
+        const bActive = b.id === activeAccountId ? 0 : 1;
+        if (aActive !== bActive) return aActive - bActive;
         const aPinned = a.pinned ? 0 : 1;
         const bPinned = b.pinned ? 0 : 1;
         if (aPinned !== bPinned) return aPinned - bPinned;
@@ -72,7 +75,7 @@ export const AccountsManager: React.FC<{ onOpenAddAccount: () => void }> = ({
         }
         return 0;
       });
-  }, [accounts, serviceCountByAccount, statusFilter, debouncedSearchQuery, sortBy]);
+  }, [accounts, activeAccountId, serviceCountByAccount, statusFilter, debouncedSearchQuery, sortBy]);
 
   return (
     <div className="stagger-in space-y-4 pb-32 lg:pb-10">

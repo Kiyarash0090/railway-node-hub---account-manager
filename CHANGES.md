@@ -626,3 +626,4 @@ alert, bot menus + a mutation + backup/restore on both platforms, login
 after redeploy (session survives), container restart (state intact).
 
 - Accounts card header: name row (status dot, truncating name, rename, pin) split from chips row (active badge, plan/Trial chip, convert-to-Free) which wraps; no overlap when all chips present.
+- Accounts tab order: active account first, then pinned, then the rest; chosen sort applies within groups, search/status filters unchanged.
