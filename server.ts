@@ -453,6 +453,10 @@ async function startServer() {
   app.post('/api/telegram/backup', async (req, res) => {
     try {
       const cfg = readTelegram();
+      // One-shot send: only the saved token + chat id are required. The bot
+      // toggles (botEnabled / telegramEnabled / baleEnabled) gate polling
+      // and notifications only — sending a backup must work with the bot
+      // off, and must not enable/start it.
       const hasTelegram = !!cfg?.telegramBotToken && !!cfg?.telegramChatId;
       const hasBale = !!cfg?.baleBotToken && !!cfg?.baleChatId;
 
@@ -501,9 +505,19 @@ async function startServer() {
         }
       }
 
-      const lastBackupAt = new Date().toISOString();
       const telegramResult = results.telegram?.success ? results.telegram : null;
       const baleResult = results.bale?.success ? results.bale : null;
+
+      // A failed send is an error, not a success — and it must not wipe
+      // the recorded last backup (restore depends on that file id).
+      if (!telegramResult && !baleResult) {
+        return res.status(400).json({
+          error: results.telegram?.error || results.bale?.error || 'ارسال پشتیبان ناموفق بود',
+          results,
+        });
+      }
+
+      const lastBackupAt = new Date().toISOString();
 
       writeTelegram({
         ...cfg,
@@ -522,6 +536,8 @@ async function startServer() {
   app.post('/api/telegram/restore', async (req, res) => {
     try {
       const cfg = readTelegram();
+      // Same one-shot rule as backup: saved token only, bot toggles do
+      // not gate restore and restoring does not enable/start the bot.
       const hasTelegram = !!cfg?.telegramBotToken;
       const hasBale = !!cfg?.baleBotToken;
 

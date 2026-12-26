@@ -562,9 +562,13 @@ export const TelegramBackupModal: React.FC<TelegramBackupModalProps> = ({ isOpen
                 دانلود فایل JSON
               </button>
             </div>
-            {!hasTelegramConfig && (
+            {!hasTelegramConfig ? (
               <p className="text-[11px] text-slate-500">
                 برای ارسال یا بازیابی پشتیبان تلگرام، ابتدا توکن و چت آیدی تلگرام را در «ربات تلگرام و بله» ذخیره کنید.
+              </p>
+            ) : (
+              <p className="text-[11px] text-slate-500">
+                فعال بودن ربات لازم نیست؛ ارسال و بازیابی پشتیبان فقط با توکن و چت آیدی ذخیره‌شده انجام می‌شود.
               </p>
             )}
             {config?.lastBackupAt ? (

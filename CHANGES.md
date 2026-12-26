@@ -1,3 +1,17 @@
+# Railway Node Hub — Telegram backup without the bot enabled
+
+- Sending a backup to Telegram (and restoring from it) is a one-shot
+  API call using only the saved token + chat id: the bot toggles
+  (polling / Telegram / Bale) do not gate it, and sending does not
+  enable or start the bot. The backup section now says so explicitly;
+  the buttons were already enabled on saved config alone.
+- Fixed the backup endpoint reporting success when every send failed
+  and wiping the recorded last-backup file id in that case (which
+  broke restore); a failed send now returns the Persian error and
+  leaves the last-backup record untouched.
+
+---
+
 # Railway Node Hub — Service actions in attached bottom docks
 
 - Six service actions moved out of the card frame into two glass pill
