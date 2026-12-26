@@ -310,10 +310,11 @@ const ServiceCard = React.memo<ServiceCardProps>(
     );
 
     return (
-        <div
-            style={{ animationDelay: `${Math.min(idx, 8) * 35}ms` }}
-          className="glass-lite glass-lite-hover rounded-[20px] p-4 flex flex-col justify-between max-w-full overflow-hidden item-enter"
-        >
+      <div
+        style={{ animationDelay: `${Math.min(idx, 8) * 35}ms` }}
+        className="relative mb-7 flex max-w-full flex-col glass-lite-hover item-enter"
+      >
+        <div className="glass-lite rounded-[20px] p-4 flex flex-1 flex-col justify-between max-w-full overflow-hidden">
           <div>
             {/* Top Bar Account & Status */}
             <div className="flex items-center justify-between gap-1 mb-2.5">
@@ -380,17 +381,6 @@ const ServiceCard = React.memo<ServiceCardProps>(
                 {srv.deploymentStopped ? 'STOPPED' : srv.deploymentStatus || '—'}
               </span>
               {srv.deploymentStatusAt && <span>· {railTimeAgo(srv.deploymentStatusAt)}</span>}
-              {/* Logs and deploy actions ride on the deployment line. */}
-              <div className="ms-auto flex items-center gap-0.5" role="group" aria-label="لاگ و دیپلوی سرویس">
-                {actBtn({ label: 'لاگ‌ها', Icon: ScrollText, small: true, onClick: () => handlers.onLogs(srv) })}
-                {actBtn({ label: 'دیپلوی مجدد', Icon: Rocket, small: true, onClick: () => handlers.onRedeploy(srv) })}
-                {actBtn({
-                  label: isManualSource ? 'آپدیت با آپلود سورس جدید' : 'آپدیت دستی از آخرین سورس',
-                  Icon: UploadCloud,
-                  small: true,
-                  onClick: () => handlers.onUpdateSource(srv, isManualSource),
-                })}
-              </div>
             </div>
 
             {/* Live deploy state */}
@@ -670,12 +660,6 @@ const ServiceCard = React.memo<ServiceCardProps>(
                   {actBtn({ label: 'دامنه‌ها', Icon: Globe, small: true, onClick: () => handlers.onDomain(srv) })}
                 </div>
               </div>
-              {/* Config cluster in the title corner. */}
-              <div className="flex shrink-0 items-center gap-0.5" role="group" aria-label="تنظیمات سرویس">
-                {actBtn({ label: 'تنظیمات بیلد و اجرا', Icon: Wrench, small: true, onClick: () => handlers.onBuildConfig(srv) })}
-                {actBtn({ label: 'متغیرهای محیطی', Icon: KeyRound, small: true, onClick: () => handlers.onEnv(srv) })}
-                {actBtn({ label: 'دیسک پایدار (Volume)', Icon: HardDrive, small: true, onClick: () => handlers.onVolume(srv) })}
-              </div>
             </div>
 
             {/* Live Metrics Gauge Bars */}
@@ -740,6 +724,36 @@ const ServiceCard = React.memo<ServiceCardProps>(
             </div>
           </div>
         </div>
+
+        {/* Attached docks hanging from the card's bottom edge, outside
+            its frame: deploy actions bottom-left, config bottom-right.
+            The wrapper's bottom margin reserves room so the docks never
+            overlap the next card. */}
+        <div
+          dir="ltr"
+          role="group"
+          aria-label="لاگ و دیپلوی سرویس"
+          className="service-dock absolute -bottom-6 left-3 z-10 flex items-center gap-0.5 rounded-full px-1.5 py-1"
+        >
+          {actBtn({ label: 'دیپلوی مجدد', Icon: Rocket, onClick: () => handlers.onRedeploy(srv) })}
+          {actBtn({
+            label: isManualSource ? 'آپدیت با آپلود سورس جدید' : 'آپدیت دستی از آخرین سورس',
+            Icon: UploadCloud,
+            onClick: () => handlers.onUpdateSource(srv, isManualSource),
+          })}
+          {actBtn({ label: 'لاگ‌ها', Icon: ScrollText, onClick: () => handlers.onLogs(srv) })}
+        </div>
+        <div
+          dir="ltr"
+          role="group"
+          aria-label="تنظیمات سرویس"
+          className="service-dock absolute -bottom-6 right-3 z-10 flex items-center gap-0.5 rounded-full px-1.5 py-1"
+        >
+          {actBtn({ label: 'دیسک پایدار (Volume)', Icon: HardDrive, onClick: () => handlers.onVolume(srv) })}
+          {actBtn({ label: 'متغیرهای محیطی', Icon: KeyRound, onClick: () => handlers.onEnv(srv) })}
+          {actBtn({ label: 'تنظیمات بیلد و اجرا', Icon: Wrench, onClick: () => handlers.onBuildConfig(srv) })}
+        </div>
+      </div>
     );
   }
 );

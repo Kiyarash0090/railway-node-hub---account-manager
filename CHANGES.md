@@ -1,3 +1,17 @@
+# Railway Node Hub — Service actions in attached bottom docks
+
+- Six service actions moved out of the card frame into two glass pill
+  docks hanging from the card's bottom edge: bottom-left redeploy +
+  update-from-source + logs, bottom-right volume + env vars +
+  build/run settings (Persian tooltips, same dialogs/flows). The card
+  wrapper reserves bottom margin so the docks never overlap the next
+  card, and hover lift moves card and docks together.
+- Restart + stop/wake stay beside the status at the top, the domains
+  icon stays beside the domain line, and delete stays alone in the
+  bottom corner inside the card with its two-step confirmation.
+
+---
+
 # Railway Node Hub — Trial→Free convert on the account card
 
 - Trial accounts now show a «تبدیل به Free» chip on the accounts-list
