@@ -18,11 +18,22 @@ database_name = "railway-node-hub-db"
 database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"  # from `wrangler d1 create railway-node-hub-db`
 migrations_dir = "migrations"
 
+# Always-alive Bale poller: singleton SQLite-backed Durable Object
+# in this same Worker (free plan). See src/worker/balePoller.ts.
+[[durable_objects.bindings]]
+name = "BALE_POLLER"
+class_name = "BalePollerDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["BalePollerDO"]
+
 [observability]
 enabled = true
 
 # Phase 2 sync rotation: every minute, oldest-synced accounts first,
 # 5 accounts/tick (see src/worker/sync.ts for the subrequest math).
+# Also the watchdog that keeps the Bale poller DO alarm chain alive.
 # 39 accounts => full cycle in ~8 minutes.
 [triggers]
 crons = ["* * * * *"]

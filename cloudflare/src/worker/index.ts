@@ -19,17 +19,21 @@ import {
 } from './config.ts';
 import { botApi, botErrorFa, downloadBotFile, sendDocument } from './botapi.ts';
 import {
-  handleBotUpdate, ensureBaleWebhook, deleteBaleWebhook, drainBalePending,
+  handleBotUpdate, deleteBaleWebhook,
   handleBaleWebhookUpdate, resetBaleUpdateClaim, pruneBaleSeen,
-  claimBaleUpdate, baleFastLoop, acquireBaleLoopLease,
+  claimBaleUpdate,
   getBaleWebhookHealth, markBaleWebhookDelivery, type BotDeps,
 } from './bot.ts';
+import {
+  BalePollerCore, getMirroredPollerStatus, type BalePollerStatus,
+} from './balePoller.ts';
 import { runMonitor, drainNotificationQueue } from './monitor.ts';
 import { forwardSourceUpload, UploadError } from './sourceUpload.ts';
 
 export interface Env {
   DB: D1Database;
   ASSETS: Fetcher;
+  BALE_POLLER: DurableObjectNamespace;
   SESSION_SECRET?: string;
   TOKEN_ENCRYPTION_KEY?: string;
   PBKDF2_ITERATIONS?: string;
@@ -484,6 +488,7 @@ async function restoreFromObject(env: Env, body: Record<string, unknown> | null)
         { drop_pending_updates: false }).catch(() => undefined);
     }
     if (oldCfg?.cfBaleEnabled && oldCfg.baleBotToken) {
+      await balePollerCall(env, '/stop');
       await deleteBaleWebhook(oldCfg);
     }
   }
@@ -635,6 +640,41 @@ function botDeps(env: Env): BotDeps {
   };
 }
 
+/** Always-alive Bale poller: singleton Durable Object in this same
+ *  Worker (SQLite-backed, free plan). While the Bale gate is on it
+ *  polls getUpdates continuously via alarm-chained segments; the
+ *  minute cron is only a watchdog. See balePoller.ts for the
+ *  free-plan limit math. */
+export class BalePollerDO implements DurableObject {
+  private core: BalePollerCore;
+  constructor(state: DurableObjectState, env: Env) {
+    this.core = new BalePollerCore(env, state.storage, () => botDeps(env));
+  }
+  async fetch(req: Request): Promise<Response> {
+    const path = new URL(req.url).pathname;
+    if (path === '/ensure') return json(await this.core.ensure());
+    if (path === '/stop') return json(await this.core.stop());
+    return json(this.core.status());
+  }
+  async alarm(): Promise<void> {
+    await this.core.alarm();
+  }
+}
+
+function balePollerStub(env: Env): DurableObjectStub {
+  return env.BALE_POLLER.get(env.BALE_POLLER.idFromName('bale-poller'));
+}
+
+async function balePollerCall(
+  env: Env, path: '/ensure' | '/stop' | '/status',
+): Promise<BalePollerStatus | null> {
+  try {
+    const res = await balePollerStub(env).fetch(`https://poller${path}`);
+    if (!res.ok) return null;
+    return await res.json() as BalePollerStatus;
+  } catch { return null; }
+}
+
 function botStatus(cfg: BotConfig) {
   return {
     telegram: {
@@ -666,6 +706,9 @@ async function handleBotSettingsGet(req: Request, env: Env): Promise<Response> {
     await saveBotConfig(env, cfg).catch(() => undefined);
   }
   const baleHealth = await getBaleWebhookHealth(env).catch(() => null);
+  const poller = (cfg.cfBaleEnabled
+    ? await balePollerCall(env, '/status') : null)
+    || await getMirroredPollerStatus(env).catch(() => null);
   const [alertCount, queueCount] = await Promise.all([
     env.DB.prepare('SELECT COUNT(*) AS c FROM alerts').first<{ c: number }>()
       .catch(() => ({ c: 0 })),
@@ -679,10 +722,16 @@ async function handleBotSettingsGet(req: Request, env: Env): Promise<Response> {
       ...status,
       bale: {
         ...status.bale,
-        webhookOk: cfg.cfBaleWebhookOk,
-        webhookPending: cfg.cfBaleWebhookPending,
-        webhookLastError: cfg.cfBaleWebhookLastError || '',
-        ...(baleHealth || {}),
+        pollerAlive: Boolean(poller?.alive),
+        pollerMode: poller?.mode || 'poller',
+        lastPollAt: poller?.lastPollAt || null,
+        lastUpdateAt: poller?.lastUpdateAt || null,
+        pollerLastError: poller?.lastError || '',
+        conflictAt: poller?.conflictAt || baleHealth?.conflictAt || null,
+        conflictCount: Math.max(
+          poller?.conflictCount || 0, baleHealth?.conflictCount || 0),
+        lastWebhookAt: baleHealth?.lastWebhookAt || null,
+        lastDrainAt: baleHealth?.lastDrainAt || null,
       },
     },
     alerts: alertCount?.c ?? 0,
@@ -731,6 +780,7 @@ async function handleBotSettingsPut(req: Request, env: Env): Promise<Response> {
     warning = 'توکن تلگرام عوض شد؛ ربات تلگرام نسخه کلودفلر خاموش شد تا دوباره فعالش کنی.';
   }
   if (cfg.cfBaleEnabled && cfg.baleBotToken !== prevBaleToken) {
+    await balePollerCall(env, '/stop');
     await deleteBaleWebhook({ ...cfg, baleBotToken: prevBaleToken });
     cfg.cfBaleEnabled = false;
     cfg.cfBaleWebhookSecret = '';
@@ -819,18 +869,20 @@ async function handleBaleToggle(req: Request, env: Env, enable: boolean): Promis
     if (body?.confirm !== true) return err('برای فعال‌سازی باید هشدار تداخل را تأیید کنی', 400);
     if (!cfg.baleBotToken || !cfg.baleChatId) return err('اول توکن و شناسه چت بله را ذخیره کن');
     const wasEnabled = cfg.cfBaleEnabled;
-    // Register the webhook first: if Bale rejects it, the gate stays
-    // exactly as it was (off stays off; an already-on bot keeps its
-    // gate and the cron self-heal retries registration).
-    const r = await ensureBaleWebhook(env, cfg, new URL(req.url).origin, {}, true);
-    if (!r.ok) {
-      return err(`فعال‌سازی ربات بله ناموفق بود: ${r.error || 'خطای ناشناخته'}`, 502);
-    }
     if (!wasEnabled) cfg.cfBaleEnabledAt = Date.now();
     cfg.cfBaleEnabled = true;
     await saveBotConfig(env, cfg);
+    // Start the always-alive poller (it deletes the webhook itself).
+    // If it cannot start, roll the gate back exactly as it was.
+    const started = await balePollerCall(env, '/ensure');
+    if (!started) {
+      cfg.cfBaleEnabled = wasEnabled;
+      await saveBotConfig(env, cfg).catch(() => undefined);
+      return err('فعال‌سازی ربات بله ناموفق بود: پولر همیشه‌زنده شروع نشد', 502);
+    }
     return json({ ok: true, status: botStatus(cfg) });
   }
+  await balePollerCall(env, '/stop');
   const deleted = await deleteBaleWebhook(cfg);
   cfg.cfBaleEnabled = false;
   cfg.cfBaleWebhookCheckedAt = 0;
@@ -839,7 +891,7 @@ async function handleBaleToggle(req: Request, env: Env, enable: boolean): Promis
   return json({
     ok: true, status: botStatus(cfg),
     warning: deleted ? undefined
-      : 'وب‌هوک بله حذف نشد؛ ربات در این پنل خاموش شد و آپدیت‌ها نادیده گرفته می‌شوند.',
+      : 'پولر بله متوقف شد؛ حذف وب‌هوک ناموفق بود ولی آپدیت‌ها در این پنل نادیده گرفته می‌شوند.',
   });
 }
 
@@ -984,7 +1036,7 @@ export default {
     if (!path.startsWith('/api/')) return env.ASSETS.fetch(req);
     try {
       if (path === '/api/health') {
-        return json({ ok: true, version: 'v16-bale-fast-loop', configured: configured(env) });
+        return json({ ok: true, version: 'v17-bale-poller-do', configured: configured(env) });
       }
       if (!configured(env)) return err('سرور هنوز کامل پیکربندی نشده است (سکرت‌ها تنظیم نشده‌اند)', 503);
 
@@ -1113,53 +1165,24 @@ export default {
     }
   },
 
-  // Minute cron (Cloudflare cron cannot fire more often), subrequest
-  // budget (free plan: 50/execution, D1 counts). While the Bale gate
-  // is ON the invocation also runs an in-minute fast loop probing
-  // Bale's delivery queue every ~3s (sleeping is not CPU), so a
-  // wedged webhook is drained within seconds even with the panel
-  // closed. Budget accounting (typical / worst):
-  //   config read + loop lease          3
-  //   bale initial drain check          1 (drain itself ~10, rare)
-  //   sync batch 3 accounts (bale on)   ~17 / 20   (5 accounts ≈ 30
-  //                                     when bale off, no loop)
-  //   monitor eval (every interval)     0 / ~7
-  //   notification drain                1 / ~9
-  //   fast-loop probes                  1 each, budget-capped,
-  //                                     12 kept in reserve for a drain
-  // Cap 48 of 50. Sync rotation with bale on: 39 accounts / 3 per
-  // minute ≈ 13-minute full cycle (was ~8); the active account
-  // still syncs on open/switch, so only inactive freshness widens.
+  // Minute cron: sync rotation (5 accounts/tick, ~8min full cycle),
+  // budget monitor, notification drain, and a watchdog for the Bale
+  // poller Durable Object (ensure its alarm chain is alive while the
+  // gate is on; stop it if a stale mirror says alive while off).
+  // Bale replies no longer depend on this cron at all.
   async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
     if (!configured(env)) return;
     ctx.waitUntil((async () => {
-      const deadlineMs = event.scheduledTime + 54_000;
-      const budget = { spent: 0, cap: 48, reserve: 12 };
       const counter = { calls: 0 };
-      const deps = { ...botDeps(env), counter };
       const cfg = await getBotConfig(env).catch(() => null);
-      budget.spent += 1;
-      const baleOn = Boolean(cfg?.cfBaleEnabled && cfg.baleBotToken
-        && cfg.cfPanelOrigin);
-      let loopLease = false;
-      if (baleOn && cfg) {
-        loopLease = await acquireBaleLoopLease(env, 58_000);
-        budget.spent += 1;
-        // Answer anything already stuck before the slower sync work.
-        const before = counter.calls;
-        const bale = await drainBalePending(env, cfg, cfg.cfPanelOrigin, deps)
-          .catch((e) => ({
-            pending: 0, processed: 0, conflict: false, error: String(e),
-          }));
-        budget.spent += (counter.calls - before)
-          + (bale.processed || bale.conflict ? 2 + 2 * bale.processed : 0);
-        if (bale.pending || bale.error || bale.conflict) {
-          console.log('cron bale drain', JSON.stringify(bale));
-        }
+      const baleOn = Boolean(cfg?.cfBaleEnabled && cfg.baleBotToken);
+      if (baleOn) {
+        await balePollerCall(env, '/ensure');
+      } else {
+        const mirror = await getMirroredPollerStatus(env).catch(() => null);
+        if (mirror?.alive) await balePollerCall(env, '/stop');
       }
-      const { results } = await syncBatch(env, undefined, baleOn ? 3 : 5);
-      budget.spent += 2 + results.reduce(
-        (sum, r) => sum + 3 + r.upstreamCalls, 0);
+      const { results } = await syncBatch(env, undefined, 5);
       if (results.length) {
         console.log('cron sync', results.map((r) =>
           `${r.id.slice(0, 8)}:${r.ok ? 'ok' : r.skipped ? 'skip' : 'err'}(${r.upstreamCalls})`).join(' '));
@@ -1179,53 +1202,25 @@ export default {
         return null;
       });
       if (monitor?.evaluated) {
-        budget.spent += 5;
         const fresh = await getBotConfig(env).catch(() => cfg);
-        budget.spent += 1;
         fresh.cfMonitorLastEvalAt = Date.now();
         Object.assign(cfg, fresh);
         await saveBotConfig(env, cfg).catch(() => undefined);
-        budget.spent += 1;
         console.log('cron monitor', JSON.stringify({
           alerts: monitor.alerts, queued: monitor.queued,
           autoStopped: monitor.autoStopped, errors: monitor.autoStopErrors,
         }));
       }
-      // Notifications are only queued by a monitor evaluation; drain
-      // then, plus a 5-minute sweep for failed-send retries. Skipping
-      // the empty-queue SELECT most minutes buys fast-loop probes.
       const cronMinute = new Date(event.scheduledTime).getUTCMinutes();
       if (monitor?.evaluated || cronMinute % 5 === 0) {
-        const notifBefore = counter.calls;
         const drained = await drainNotificationQueue(env, cfg, 4, { counter })
           .catch(() => ({ sent: 0, dropped: 0, failed: 0 }));
-        budget.spent += 1 + (counter.calls - notifBefore)
-          + drained.sent + drained.failed;
         if (drained.sent || drained.failed) {
           console.log('cron notifications', JSON.stringify(drained));
         }
       }
-      // Seen-row pruning is housekeeping; hourly is plenty.
-      if (new Date(event.scheduledTime).getUTCMinutes() === 0) {
+      if (cronMinute === 0) {
         await pruneBaleSeen(env);
-        budget.spent += 1;
-      }
-      if (baleOn && loopLease && Date.now() < deadlineMs - 3000) {
-        const loop = await baleFastLoop(env, cfg, cfg.cfPanelOrigin, deps, {
-          deadlineMs,
-          intervalMs: 3000,
-          budget,
-          refreshCfg: () => getBotConfig(env),
-        }).catch((e) => {
-          console.error('cron bale loop failed',
-            e instanceof Error ? e.message : String(e));
-          return null;
-        });
-        if (loop) {
-          console.log('cron bale loop', JSON.stringify({
-            ...loop, spent: budget.spent,
-          }));
-        }
       }
     })().catch((e) =>
       console.error('cron failed', e instanceof Error ? e.message : String(e))));

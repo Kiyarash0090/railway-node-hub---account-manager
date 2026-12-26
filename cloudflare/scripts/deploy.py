@@ -83,6 +83,9 @@ def check_existing_secrets():
             "first deploy use --init-secrets, otherwise stop and investigate")
     present = {b.get("name") for b in resp["result"].get("bindings") or []
                if b.get("type") == "secret_text"}
+    globals()["DO_ALREADY_BOUND"] = any(
+        b.get("type") == "durable_object_namespace"
+        for b in resp["result"].get("bindings") or [])
     missing = [n for n in SECRET_NAMES if n not in present]
     if missing:
         raise SystemExit(
@@ -150,6 +153,8 @@ def main():
     bindings = [
         {"type": "d1", "name": "DB", "id": D1_ID},
         {"type": "assets", "name": "ASSETS"},
+        {"type": "durable_object_namespace", "name": "BALE_POLLER",
+         "class_name": "BalePollerDO"},
     ]
     metadata = {
         "main_module": "index.js",
@@ -164,6 +169,14 @@ def main():
         },
         "observability": {"enabled": True},
     }
+    if not globals().get("DO_ALREADY_BOUND"):
+        # First deploy with the poller: create its SQLite-backed DO
+        # class. Later deploys omit migrations; the class persists.
+        metadata["migrations"] = {
+            "new_tag": "v1",
+            "new_sqlite_classes": ["BalePollerDO"],
+        }
+        print("migrations: creating SQLite DO class BalePollerDO (tag v1)")
     if args.init_secrets:
         fresh = generate_secrets()
         bindings += [{"type": "secret_text", "name": name, "text": fresh[name]}

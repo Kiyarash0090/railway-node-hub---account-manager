@@ -56,9 +56,11 @@ export interface BotSettings {
 
 export interface BaleWebhookHealth {
   enabled: boolean;
-  webhookOk: boolean;
-  webhookPending: number;
-  webhookLastError: string;
+  pollerAlive: boolean;
+  pollerMode: string;
+  lastPollAt: number | null;
+  lastUpdateAt: number | null;
+  pollerLastError: string;
   conflictAt: number | null;
   conflictCount: number;
   lastWebhookAt: number | null;
@@ -82,9 +84,11 @@ export async function getBotStatus(): Promise<{
     notificationsEnabled: Boolean(s.notificationsEnabled),
     bale: {
       enabled: Boolean(b.enabled),
-      webhookOk: Boolean(b.webhookOk),
-      webhookPending: Number(b.webhookPending) || 0,
-      webhookLastError: String(b.webhookLastError || ''),
+      pollerAlive: Boolean(b.pollerAlive),
+      pollerMode: String(b.pollerMode || 'poller'),
+      lastPollAt: b.lastPollAt ? Number(b.lastPollAt) : null,
+      lastUpdateAt: b.lastUpdateAt ? Number(b.lastUpdateAt) : null,
+      pollerLastError: String(b.pollerLastError || ''),
       conflictAt: b.conflictAt ? Number(b.conflictAt) : null,
       conflictCount: Number(b.conflictCount) || 0,
       lastWebhookAt: b.lastWebhookAt ? Number(b.lastWebhookAt) : null,
@@ -103,7 +107,7 @@ export async function notifyTelegram(
 
 const CONFLICT_WARNING =
   'هشدار تداخل: فعال‌کردن ربات در نسخه کلودفلر با همان توکن، آپدیت‌ها را از ربات نسخه Railway می‌گیرد ' +
-  '(هر دو: وب‌هوک). اول ربات متناظر در نسخه Railway را خاموش کن یا توکن جدا بده.\n\nادامه می‌دهی؟';
+  '(تلگرام با وب‌هوک، بله با پولر همیشه‌زنده). اول ربات متناظر در نسخه Railway را خاموش کن یا توکن جدا بده.\n\nادامه می‌دهی؟';
 
 export async function saveBotSettings(settings: BotSettings): Promise<TelegramConfig> {
   const before = await jsonFetch('/api/bot/settings');
