@@ -80,7 +80,7 @@ export async function notifyTelegram(
 
 const CONFLICT_WARNING =
   'هشدار تداخل: فعال‌کردن ربات در نسخه کلودفلر با همان توکن، آپدیت‌ها را از ربات نسخه Railway می‌گیرد ' +
-  '(تلگرام: وب‌هوک؛ بله: پولینگ کرون). اول ربات متناظر در نسخه Railway را خاموش کن یا توکن جدا بده.\n\nادامه می‌دهی؟';
+  '(هر دو: وب‌هوک). اول ربات متناظر در نسخه Railway را خاموش کن یا توکن جدا بده.\n\nادامه می‌دهی؟';
 
 export async function saveBotSettings(settings: BotSettings): Promise<TelegramConfig> {
   const before = await jsonFetch('/api/bot/settings');

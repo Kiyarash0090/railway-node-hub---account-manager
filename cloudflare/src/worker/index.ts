@@ -18,7 +18,10 @@ import {
   restoredBotConfig, type BotConfig, type BotPlatform,
 } from './config.ts';
 import { botApi, botErrorFa, downloadBotFile, sendDocument } from './botapi.ts';
-import { handleBotUpdate, pollBale, type BotDeps } from './bot.ts';
+import {
+  handleBotUpdate, ensureBaleWebhook, deleteBaleWebhook,
+  handleBaleWebhookUpdate, resetBaleUpdateClaim, type BotDeps,
+} from './bot.ts';
 import { runMonitor, drainNotificationQueue } from './monitor.ts';
 import { forwardSourceUpload, UploadError } from './sourceUpload.ts';
 
@@ -470,6 +473,18 @@ async function restoreFromObject(env: Env, body: Record<string, unknown> | null)
   const telegramIn = body.telegram && typeof body.telegram === 'object'
     ? body.telegram as Record<string, unknown> : null;
 
+  if (telegramIn) {
+    // Restore forces the CF gates off; also remove any live webhooks
+    // best-effort so updates stop arriving at this panel.
+    const oldCfg = await getBotConfig(env).catch(() => null);
+    if (oldCfg?.cfTelegramEnabled && oldCfg.telegramBotToken) {
+      await botApi('telegram', oldCfg.telegramBotToken, 'deleteWebhook',
+        { drop_pending_updates: false }).catch(() => undefined);
+    }
+    if (oldCfg?.cfBaleEnabled && oldCfg.baleBotToken) {
+      await deleteBaleWebhook(oldCfg);
+    }
+  }
   const stmts: D1PreparedStatement[] = [
     env.DB.prepare('DELETE FROM sync_cache'),
     env.DB.prepare('DELETE FROM alerts'),
@@ -483,6 +498,8 @@ async function restoreFromObject(env: Env, body: Record<string, unknown> | null)
     const merged = restoredBotConfig(telegramIn);
     stmts.push(setSettingStmt(env, 'telegram_enc',
       await encryptText(JSON.stringify(merged), env.TOKEN_ENCRYPTION_KEY!)));
+    stmts.push(env.DB.prepare(
+      "DELETE FROM settings WHERE key = 'bale_last_update_id'"));
   }
   // D1 batch is transactional: either the whole restore lands or nothing does.
   // Auth credentials (settings 'auth') are deliberately untouched.
@@ -600,7 +617,7 @@ async function handleRenameAccount(req: Request, env: Env, id: string): Promise<
 
 // --- Phase 4: bots + budget monitor ------------------------------------------
 
-// Webhook URL is derived from the panel's own origin at enable time,
+// Webhook URLs are derived from the panel's own origin at enable time,
 // so the same source works on any workers.dev subdomain or custom domain.
 
 function botDeps(env: Env): BotDeps {
@@ -637,8 +654,15 @@ function botStatus(cfg: BotConfig) {
   };
 }
 
-async function handleBotSettingsGet(env: Env): Promise<Response> {
+async function handleBotSettingsGet(req: Request, env: Env): Promise<Response> {
   const cfg = await getBotConfig(env);
+  // Remember the panel origin so the cron webhook self-heal knows
+  // where to point Bale (scheduled runs have no request host).
+  const origin = new URL(req.url).origin;
+  if (cfg.cfPanelOrigin !== origin) {
+    cfg.cfPanelOrigin = origin;
+    await saveBotConfig(env, cfg).catch(() => undefined);
+  }
   const [alertCount, queueCount] = await Promise.all([
     env.DB.prepare('SELECT COUNT(*) AS c FROM alerts').first<{ c: number }>()
       .catch(() => ({ c: 0 })),
@@ -687,13 +711,20 @@ async function handleBotSettingsPut(req: Request, env: Env): Promise<Response> {
   // silently, so force the gate off and let the user re-enable.
   let warning = '';
   if (cfg.cfTelegramEnabled && cfg.telegramBotToken !== prevTelegramToken) {
+    await botApi('telegram', prevTelegramToken, 'deleteWebhook',
+      { drop_pending_updates: false }).catch(() => undefined);
     cfg.cfTelegramEnabled = false;
     cfg.cfWebhookSecret = '';
     warning = 'توکن تلگرام عوض شد؛ ربات تلگرام نسخه کلودفلر خاموش شد تا دوباره فعالش کنی.';
   }
   if (cfg.cfBaleEnabled && cfg.baleBotToken !== prevBaleToken) {
+    await deleteBaleWebhook({ ...cfg, baleBotToken: prevBaleToken });
     cfg.cfBaleEnabled = false;
+    cfg.cfBaleWebhookSecret = '';
+    cfg.cfBaleWebhookCheckedAt = 0;
+    cfg.cfBaleWebhookOk = false;
     cfg.cfBaleOffset = 0;
+    await resetBaleUpdateClaim(env);
     warning = 'توکن بله عوض شد؛ ربات بله نسخه کلودفلر خاموش شد تا دوباره فعالش کنی.';
   }
   await saveBotConfig(env, cfg);
@@ -774,14 +805,47 @@ async function handleBaleToggle(req: Request, env: Env, enable: boolean): Promis
     const body = await readJson(req);
     if (body?.confirm !== true) return err('برای فعال‌سازی باید هشدار تداخل را تأیید کنی', 400);
     if (!cfg.baleBotToken || !cfg.baleChatId) return err('اول توکن و شناسه چت بله را ذخیره کن');
+    const wasEnabled = cfg.cfBaleEnabled;
+    // Register the webhook first: if Bale rejects it, the gate stays
+    // exactly as it was (off stays off; an already-on bot keeps its
+    // gate and the cron self-heal retries registration).
+    const r = await ensureBaleWebhook(env, cfg, new URL(req.url).origin, {}, true);
+    if (!r.ok) {
+      return err(`فعال‌سازی ربات بله ناموفق بود: ${r.error || 'خطای ناشناخته'}`, 502);
+    }
+    if (!wasEnabled) cfg.cfBaleEnabledAt = Date.now();
     cfg.cfBaleEnabled = true;
-    cfg.cfBaleEnabledAt = Date.now();
-    cfg.cfBaleOffset = 0;
-  } else {
-    cfg.cfBaleEnabled = false;
+    await saveBotConfig(env, cfg);
+    return json({ ok: true, status: botStatus(cfg) });
   }
+  const deleted = await deleteBaleWebhook(cfg);
+  cfg.cfBaleEnabled = false;
+  cfg.cfBaleWebhookCheckedAt = 0;
+  cfg.cfBaleWebhookOk = false;
   await saveBotConfig(env, cfg);
-  return json({ ok: true, status: botStatus(cfg) });
+  return json({
+    ok: true, status: botStatus(cfg),
+    warning: deleted ? undefined
+      : 'وب‌هوک بله حذف نشد؛ ربات در این پنل خاموش شد و آپدیت‌ها نادیده گرفته می‌شوند.',
+  });
+}
+
+async function handleBaleWebhook(
+  req: Request, env: Env, secret: string, ctx: ExecutionContext,
+): Promise<Response> {
+  const cfg = await getBotConfig(env);
+  if (!cfg.cfBaleEnabled || !cfg.cfBaleWebhookSecret
+      || secret !== cfg.cfBaleWebhookSecret) {
+    return err('مجاز نیست', 401);
+  }
+  const update = await readJson(req).catch(() => null);
+  if (update) {
+    // Ack fast; dedup claim + command routing run in waitUntil.
+    ctx.waitUntil(handleBaleWebhookUpdate(env, cfg, update, botDeps(env))
+      .catch((e) => console.error('bale webhook failed',
+        e instanceof Error ? e.message : String(e))));
+  }
+  return json({ ok: true });
 }
 
 async function handleTelegramWebhook(req: Request, env: Env): Promise<Response> {
@@ -882,18 +946,22 @@ async function handleSourceUpload(req: Request, env: Env, id: string): Promise<R
 // --- router -----------------------------------------------------------------
 
 export default {
-  async fetch(req: Request, env: Env): Promise<Response> {
+  async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);
     const path = url.pathname;
     if (!path.startsWith('/api/')) return env.ASSETS.fetch(req);
     try {
       if (path === '/api/health') {
-        return json({ ok: true, version: 'v12-active-first', configured: configured(env) });
+        return json({ ok: true, version: 'v13-bale-webhook', configured: configured(env) });
       }
       if (!configured(env)) return err('سرور هنوز کامل پیکربندی نشده است (سکرت‌ها تنظیم نشده‌اند)', 503);
 
       if (path === '/api/bot/telegram/webhook' && req.method === 'POST') {
         return handleTelegramWebhook(req, env);
+      }
+      const baleHook = path.match(/^\/api\/bot\/bale\/webhook\/([a-f0-9]+)$/);
+      if (baleHook && req.method === 'POST') {
+        return handleBaleWebhook(req, env, baleHook[1], ctx);
       }
       if (path === '/api/auth/status' && req.method === 'GET') {
         const [admin, me] = await Promise.all([getAdmin(env), currentAdmin(req, env)]);
@@ -989,7 +1057,7 @@ export default {
         await setSettingStmt(env, 'app', JSON.stringify(body.settings)).run();
         return json({ ok: true });
       }
-      if (path === '/api/bot/settings' && req.method === 'GET') return handleBotSettingsGet(env);
+      if (path === '/api/bot/settings' && req.method === 'GET') return handleBotSettingsGet(req, env);
       if (path === '/api/bot/settings' && req.method === 'PUT') return handleBotSettingsPut(req, env);
       if (path === '/api/bot/test' && req.method === 'POST') return handleBotTest(req, env);
       if (path === '/api/bot/telegram/enable' && req.method === 'POST') return handleTelegramEnable(req, env);
@@ -1014,19 +1082,18 @@ export default {
   },
 
   // Minute cron, subrequest budget (free plan: 50/execution, D1 counts):
-  //   sync batch      5 accounts ≈ 30 (4 ≈ 24 when Bale polling is on)
+  //   sync batch      5 accounts ≈ 30
   //   monitor eval    ~4 D1 (accounts+cache+state reads, 1 write batch)
-  //   notification    drain ≤4 sends (≤2 when Bale is on)
-  //   bale poll       1 getUpdates + ≤5 updates × ~2 replies ≈ 11
-  //   auto-stop       ≤3 stops, only behind its gate; Bale poll is
-  //                   skipped on a run that auto-stopped something
-  // Worst case ≈ 47. Telegram is webhook-driven (separate execution).
+  //   notification    drain ≤4 sends
+  //   bale webhook    self-heal check at most every 30min (1-3 calls);
+  //                   replies are webhook-driven (separate execution)
+  //   auto-stop       ≤3 stops, only behind its gate
+  // Worst case ≈ 41. Both bots are webhook-driven now.
   async scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
     if (!configured(env)) return;
     ctx.waitUntil((async () => {
       const cfg = await getBotConfig(env).catch(() => null);
-      const baleOn = Boolean(cfg?.cfBaleEnabled && cfg?.baleBotToken);
-      const { results } = await syncBatch(env, undefined, baleOn ? 4 : 5);
+      const { results } = await syncBatch(env, undefined, 5);
       if (results.length) {
         console.log('cron sync', results.map((r) =>
           `${r.id.slice(0, 8)}:${r.ok ? 'ok' : r.skipped ? 'skip' : 'err'}(${r.upstreamCalls})`).join(' '));
@@ -1054,16 +1121,24 @@ export default {
           autoStopped: monitor.autoStopped, errors: monitor.autoStopErrors,
         }));
       }
-      const drained = await drainNotificationQueue(env, cfg, baleOn ? 2 : 4, { counter })
+      const drained = await drainNotificationQueue(env, cfg, 4, { counter })
         .catch(() => ({ sent: 0, dropped: 0, failed: 0 }));
       if (drained.sent || drained.failed) {
         console.log('cron notifications', JSON.stringify(drained));
       }
-      if (baleOn && !(monitor?.autoStopped.length)) {
-        const bale = await pollBale(env, cfg, { ...botDeps(env), counter })
-          .catch((e) => ({ processed: 0, skipped: 0, error: String(e) }));
-        if (bale.processed || bale.error) {
-          console.log('cron bale', JSON.stringify(bale));
+      if (cfg.cfBaleEnabled && cfg.baleBotToken && cfg.cfPanelOrigin) {
+        // Migration + self-heal: an already-enabled Bale bot gets its
+        // webhook registered here (secret still empty after v13), and
+        // a missing webhook is re-registered. Never getUpdates while
+        // a webhook is (or should be) set.
+        const bale = await ensureBaleWebhook(env, cfg, cfg.cfPanelOrigin,
+          { counter }).catch((e) => ({
+            ok: false, registered: false, error: String(e),
+          }));
+        if (bale.registered || bale.error) {
+          console.log('cron bale webhook', JSON.stringify({
+            ok: bale.ok, registered: bale.registered, error: bale.error,
+          }));
         }
       }
     })().catch((e) =>

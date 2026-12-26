@@ -1,6 +1,6 @@
 // Minimal Telegram/Bale Bot API client for the Worker.
-// Telegram runs on webhook; Bale has no webhook in this design and is
-// polled once per cron minute (getUpdates timeout=0).
+// Telegram and Bale both run on webhook. Bale documents no
+// secret_token header, so its webhook secret lives in the URL path.
 // No retries on mutations: a lost response must not duplicate a message.
 // getMe/getUpdates/getFile get one retry (idempotent reads).
 

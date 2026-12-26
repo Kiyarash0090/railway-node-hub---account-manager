@@ -483,13 +483,13 @@ export const TelegramBackupModal: React.FC<TelegramBackupModalProps> = ({ isOpen
 
             <p className="rounded-xl border border-amber-400/30 bg-amber-500/[0.07] px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-200">
               نسخه کلودفلر: ربات‌ها پیش‌فرض خاموش‌اند. فعال‌کردن با همان توکن، آپدیت‌ها را از ربات نسخه
-              Railway می‌گیرد (تلگرام با وب‌هوک و جواب فوری، بله با کرون دقیقه‌ای و تأخیر تا ~۱ دقیقه)؛
+              Railway می‌گیرد (هر دو با وب‌هوک و جواب فوری)؛
               اول ربات متناظر نسخه Railway را خاموش کن یا توکن جدا بده.
             </p>
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-3 text-[12px] text-slate-100">
-                <span>فعال‌سازی ربات (polling)</span>
-                <button type="button" role="switch" aria-checked={botEnabled} aria-label="فعال‌سازی ربات (polling)"
+                <span>فعال‌سازی ربات (وب‌هوک)</span>
+                <button type="button" role="switch" aria-checked={botEnabled} aria-label="فعال‌سازی ربات (وب‌هوک)"
                   disabled={busy !== null} onClick={() => setBotEnabled(!botEnabled)}
                   className={`switch-ios ${botEnabled ? 'on' : ''}`} />
               </div>

@@ -8,8 +8,8 @@
 // therefore ignore those flags entirely and obey only the cf* gates
 // below, which default OFF and are forced OFF on every restore.
 // Enabling Telegram here sets a webhook (steals updates from the
-// Railway bot); enabling Bale here starts getUpdates polling
-// (conflicts with the Railway bot). Auto-stop has its own gate.
+// Railway bot); enabling Bale here sets a webhook
+// (steals updates from the Railway bot). Auto-stop has its own gate.
 
 import { encryptText, decryptText } from './crypto.ts';
 
@@ -45,6 +45,10 @@ export interface BotConfig {
   cfMonitorEnabled: boolean;
   cfAutoStopEnabled: boolean;
   cfWebhookSecret: string;
+  cfBaleWebhookSecret: string;
+  cfBaleWebhookCheckedAt: number;
+  cfBaleWebhookOk: boolean;
+  cfPanelOrigin: string;
   cfBaleOffset: number;
   cfBaleEnabledAt: number;
   cfMonitorLastEvalAt: number;
@@ -65,7 +69,9 @@ export const BOT_CONFIG_DEFAULTS: BotConfig = {
   // safe (and useful) to evaluate by default.
   cfMonitorEnabled: true,
   cfAutoStopEnabled: false,
-  cfWebhookSecret: '', cfBaleOffset: 0, cfBaleEnabledAt: 0,
+  cfWebhookSecret: '', cfBaleWebhookSecret: '',
+  cfBaleWebhookCheckedAt: 0, cfBaleWebhookOk: false, cfPanelOrigin: '',
+  cfBaleOffset: 0, cfBaleEnabledAt: 0,
   cfMonitorLastEvalAt: 0,
 };
 
@@ -111,7 +117,8 @@ export async function saveBotConfig(env: ConfigEnv, cfg: BotConfig): Promise<voi
 
 /** Config as it may leave the server: tokens masked, webhook secret gone. */
 export function maskedBotConfig(cfg: BotConfig) {
-  const { cfWebhookSecret: _secret, ...rest } = cfg;
+  const { cfWebhookSecret: _secret, cfBaleWebhookSecret: _baleSecret,
+    cfPanelOrigin: _origin, ...rest } = cfg;
   return {
     ...rest,
     telegramBotToken: cfg.telegramBotToken ? '••••••' : '',
@@ -124,7 +131,9 @@ export function maskedBotConfig(cfg: BotConfig) {
 /** Config written into a backup file: full tokens (that is the point of
  *  the backup) but never the CF webhook secret or live CF gates. */
 export function backupBotConfig(cfg: BotConfig): Record<string, unknown> {
-  const { cfWebhookSecret: _s, cfTelegramEnabled: _t, cfBaleEnabled: _b,
+  const { cfWebhookSecret: _s, cfBaleWebhookSecret: _bs,
+    cfBaleWebhookCheckedAt: _bc, cfBaleWebhookOk: _bo, cfPanelOrigin: _po,
+    cfTelegramEnabled: _t, cfBaleEnabled: _b,
     cfAutoStopEnabled: _a, cfBaleOffset: _o, cfBaleEnabledAt: _e,
     cfMonitorLastEvalAt: _m, ...rest } = cfg;
   return rest;
@@ -140,6 +149,10 @@ export function restoredBotConfig(input: Record<string, unknown>): BotConfig {
     cfBaleEnabled: false,
     cfAutoStopEnabled: false,
     cfWebhookSecret: '',
+    cfBaleWebhookSecret: '',
+    cfBaleWebhookCheckedAt: 0,
+    cfBaleWebhookOk: false,
+    cfPanelOrigin: '',
     cfBaleOffset: 0,
     cfBaleEnabledAt: 0,
     cfMonitorLastEvalAt: 0,

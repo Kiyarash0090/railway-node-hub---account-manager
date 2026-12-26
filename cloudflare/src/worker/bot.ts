@@ -1,4 +1,4 @@
-// Telegram (webhook) + Bale (cron getUpdates) bot engine, Phase 4.
+// Telegram + Bale webhook bot engine (Phase 4, Bale webhook v13).
 // Menu/command parity with the Railway version's bot: main menu
 // (status/accounts/projects/services/metrics/logs/backup/settings),
 // account detail + sync + tags, project/service lists (paginated),
@@ -333,7 +333,7 @@ function settingsScreen(cfg: BotConfig, platform: BotPlatform): Screen {
   const lines = [
     '⚙️ تنظیمات ربات (نسخه کلودفلر)', '',
     `• ربات تلگرام: ${cfg.cfTelegramEnabled ? 'روشن (وب‌هوک)' : 'خاموش'}`,
-    `• ربات بله: ${cfg.cfBaleEnabled ? 'روشن (کرون دقیقه‌ای)' : 'خاموش'}`,
+    `• ربات بله: ${cfg.cfBaleEnabled ? 'روشن (وب‌هوک)' : 'خاموش'}`,
     `• اعلان‌ها: ${cfg.notificationsEnabled ? 'روشن' : 'خاموش'}`,
     `• مانیتور بودجه: ${cfg.cfMonitorEnabled ? `روشن (هر ${faNum(cfg.monitorIntervalMinutes)} دقیقه)` : 'خاموش'}`,
     `• آستانهٔ هشدار اعتبار: ${faNum(Math.round(cfg.creditAlertThreshold * 100))}٪`,
@@ -1110,54 +1110,140 @@ export async function handleBotUpdate(
   return true;
 }
 
-/** Bale polling for one cron run: getUpdates(timeout=0), dedup by
- *  offset, skip updates from before the CF bot was enabled (so turning
- *  it on never replays the Railway bot's backlog), process a bounded
- *  number so the cron subrequest budget holds. */
-export async function pollBale(
-  env: ConfigEnv, cfg: BotConfig, deps: BotDeps, maxUpdates = 5,
-): Promise<{ processed: number; skipped: number; error?: string }> {
-  if (!cfg.cfBaleEnabled || !cfg.baleBotToken) return { processed: 0, skipped: 0 };
-  let updates: any[];
+// --- Bale webhook -------------------------------------------------------------
+// Bale's Bot API supports setWebhook/deleteWebhook/getWebhookInfo like
+// Telegram, but documents no secret_token header: the secret is the
+// last URL path segment (generated here, stored only inside the
+// encrypted config blob, never returned by the API or written to a
+// backup). While the webhook is set, getUpdates must NOT be called.
+
+export function baleWebhookUrl(origin: string, secret: string): string {
+  return `${origin.replace(/\/+$/, '')}/api/bot/bale/webhook/${secret}`;
+}
+
+function newWebhookSecret(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(24));
+  return [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export interface BaleWebhookResult {
+  ok: boolean;
+  registered: boolean;
+  skipped?: boolean;
+  pendingUpdateCount?: number;
+  error?: string;
+}
+
+/** Make sure Bale's webhook points at this panel. Used on enable
+ *  (force), once after the v13 deploy for an already-enabled bot
+ *  (secret still empty), and as a rare cron self-heal (re-check at
+ *  most every 30min when healthy, retry after 5min when not).
+ *  Never enables the gate itself; the caller owns cfBaleEnabled. */
+export async function ensureBaleWebhook(
+  env: ConfigEnv, cfg: BotConfig, origin: string,
+  deps: Pick<BotDeps, 'fetchFn' | 'counter'> = {}, force = false,
+): Promise<BaleWebhookResult> {
+  if (!cfg.baleBotToken) return { ok: false, registered: false, error: 'توکن بله ذخیره نشده است' };
+  const panelOrigin = (origin || cfg.cfPanelOrigin || '').replace(/\/+$/, '');
+  if (!panelOrigin) return { ok: false, registered: false, error: 'آدرس پنل مشخص نیست' };
+  const now = Date.now();
+  const checkedAgo = now - (cfg.cfBaleWebhookCheckedAt || 0);
+  if (!force && cfg.cfBaleWebhookSecret && cfg.cfPanelOrigin === panelOrigin
+      && checkedAgo < (cfg.cfBaleWebhookOk ? 30 * 60_000 : 5 * 60_000)) {
+    return { ok: cfg.cfBaleWebhookOk, registered: false, skipped: true };
+  }
+  if (!cfg.cfBaleWebhookSecret) cfg.cfBaleWebhookSecret = newWebhookSecret();
+  cfg.cfPanelOrigin = panelOrigin;
+  const url = baleWebhookUrl(panelOrigin, cfg.cfBaleWebhookSecret);
+  const opts = { fetchFn: deps.fetchFn, counter: deps.counter };
   try {
-    updates = await botApi<any[]>('bale', cfg.baleBotToken, 'getUpdates', {
-      offset: cfg.cfBaleOffset ? cfg.cfBaleOffset + 1 : undefined,
-      timeout: 0, limit: 10,
-      allowed_updates: ['message', 'callback_query'],
-    }, { fetchFn: deps.fetchFn, counter: deps.counter });
-  } catch (e) {
-    return { processed: 0, skipped: 0, error: botErrorFa(e, 'bale') };
-  }
-  if (!Array.isArray(updates)) updates = [];
-  let processed = 0, skipped = 0, offset = cfg.cfBaleOffset;
-  const enabledAtSec = Math.floor((cfg.cfBaleEnabledAt || 0) / 1000);
-  for (const update of updates) {
-    const id = Number(update?.update_id) || 0;
-    if (id && id <= offset) { skipped++; continue; }
-    if (processed >= maxUpdates) break;
-    const msgDate = Number(update?.message?.date || 0);
-    if (enabledAtSec && msgDate && msgDate < enabledAtSec - 60) {
-      skipped++;
-      if (id > offset) offset = id;
-      continue;
+    let info: any = null;
+    try {
+      info = await botApi<any>('bale', cfg.baleBotToken, 'getWebhookInfo', {}, opts);
+    } catch { /* fall through and (re)register */ }
+    let registered = false;
+    if (info?.url !== url) {
+      // Only `url` is documented for Bale setWebhook; send nothing else.
+      await botApi('bale', cfg.baleBotToken, 'setWebhook', { url }, opts);
+      registered = true;
+      info = await botApi<any>('bale', cfg.baleBotToken, 'getWebhookInfo', {}, opts)
+        .catch(() => null);
+      if (info && info.url !== url) {
+        throw new Error('وب‌هوک بله ثبت نشد');
+      }
     }
-    await handleBotUpdate(env, cfg, 'bale', update, deps);
-    processed++;
-    if (id > offset) offset = id;
+    cfg.cfBaleWebhookCheckedAt = now;
+    cfg.cfBaleWebhookOk = true;
+    await saveBotConfig(env, cfg);
+    return {
+      ok: true, registered,
+      pendingUpdateCount: typeof info?.pending_update_count === 'number'
+        ? info.pending_update_count : undefined,
+    };
+  } catch (e) {
+    cfg.cfBaleWebhookCheckedAt = now;
+    cfg.cfBaleWebhookOk = false;
+    await saveBotConfig(env, cfg).catch(() => undefined);
+    return { ok: false, registered: false, error: botErrorFa(e, 'bale') };
   }
-  if (offset !== cfg.cfBaleOffset) {
-    const fresh = await getBotConfig(env);
-    fresh.cfBaleOffset = offset;
-    await saveBotConfig(env, fresh);
-    cfg.cfBaleOffset = offset;
-  }
-  return { processed, skipped };
+}
+
+/** Best-effort webhook removal (disable / token change / restore). */
+export async function deleteBaleWebhook(
+  cfg: BotConfig, deps: Pick<BotDeps, 'fetchFn' | 'counter'> = {},
+): Promise<boolean> {
+  if (!cfg.baleBotToken) return true;
+  try {
+    await botApi('bale', cfg.baleBotToken, 'deleteWebhook', {},
+      { fetchFn: deps.fetchFn, counter: deps.counter });
+    return true;
+  } catch { return false; }
+}
+
+const BALE_CLAIM_KEY = 'bale_last_update_id';
+
+/** Atomically claim a Bale update_id so a webhook retry (or a
+ *  duplicate delivery) is processed once. The claim row is seeded
+ *  from the legacy polling offset on first use. */
+export async function claimBaleUpdate(
+  env: ConfigEnv, cfg: BotConfig, updateId: number,
+): Promise<boolean> {
+  if (!updateId) return true;
+  const ts = new Date().toISOString();
+  await env.DB.prepare(
+    'INSERT OR IGNORE INTO settings (key, value, updated_at) VALUES (?, ?, ?)',
+  ).bind(BALE_CLAIM_KEY, String(cfg.cfBaleOffset || 0), ts).run();
+  const res = await env.DB.prepare(
+    'UPDATE settings SET value = ?, updated_at = ? WHERE key = ? ' +
+    'AND CAST(value AS INTEGER) < ?',
+  ).bind(String(updateId), ts, BALE_CLAIM_KEY, updateId).run();
+  return Boolean(res.meta?.changes);
+}
+
+export async function resetBaleUpdateClaim(env: ConfigEnv): Promise<void> {
+  await env.DB.prepare('DELETE FROM settings WHERE key = ?')
+    .bind(BALE_CLAIM_KEY).run().catch(() => undefined);
+}
+
+/** One Bale webhook delivery: dedup, skip pre-enable backlog, then
+ *  the shared command router (which enforces the admin allowlist). */
+export async function handleBaleWebhookUpdate(
+  env: ConfigEnv, cfg: BotConfig, update: any, deps: BotDeps,
+): Promise<boolean> {
+  if (!cfg.cfBaleEnabled || !cfg.baleBotToken) return false;
+  const id = Number(update?.update_id) || 0;
+  if (!(await claimBaleUpdate(env, cfg, id))) return false;
+  if (id > cfg.cfBaleOffset) cfg.cfBaleOffset = id;
+  const enabledAtSec = Math.floor((cfg.cfBaleEnabledAt || 0) / 1000);
+  const msgDate = Number(update?.message?.date || 0);
+  if (enabledAtSec && msgDate && msgDate < enabledAtSec - 60) return false;
+  return handleBotUpdate(env, cfg, 'bale', update, deps);
 }
 
 export { adminChatIdsFor, botEnabled };
 
 // --- Phase 5: bot source deploy ------------------------------------------------
-// Only reachable through the webhook/polling handlers, which run only
+// Only reachable through the webhook handlers, which run only
 // when the user enabled the CF bot gate. Archive cap is the Bot API
 // download limit (~20MB); zip is converted to tar.gz in-Worker with
 // inflated/entry caps, tar.gz streams through as-is.
