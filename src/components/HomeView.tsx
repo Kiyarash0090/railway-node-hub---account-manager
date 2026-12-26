@@ -1,5 +1,5 @@
 import React, { useCallback, useMemo, useState } from 'react';
-import { ArrowUpRight, Plus, RefreshCw, Server } from 'lucide-react';
+import { ArrowUpRight, ChevronLeft, Plus, RefreshCw, Server } from 'lucide-react';
 import { useHubData, useHubUI, useHubLogs } from '../context/HubContext';
 import { accountDotTone, accountServices, CountUp, CreditBar, StatusDot } from './glass';
 import { domainLabel, type RailwayAccount, type RailwayProject, type RailwayService } from '../types';
@@ -18,6 +18,7 @@ interface AttentionItem {
 export const HomeView: React.FC<{ onOpenAddAccount: () => void }> = ({ onOpenAddAccount }) => {
   const {
     accounts,
+    activeAccount,
     alerts,
     totalCreditsRemaining,
     totalCreditsLimit,
@@ -246,6 +247,90 @@ export const HomeView: React.FC<{ onOpenAddAccount: () => void }> = ({ onOpenAdd
             <span className="mt-0.5 block text-[11px] text-slate-300/70">نیازمند توجه</span>
           </div>
         </div>
+      </section>
+
+      {/* Active account (the one selected in the topbar switcher) */}
+      <section>
+        <h2 className="px-1 pb-2.5 text-[13px] font-bold text-slate-200">اکانت فعال</h2>
+        {activeAccount ? (
+          <button
+            type="button"
+            onClick={() => openAccount(activeAccount.id)}
+            className="glass block w-full rounded-[24px] p-4 text-right btn-press sm:p-5"
+          >
+            <span className="flex items-center gap-2.5">
+              <StatusDot tone={accountDotTone(activeAccount)} />
+              <span
+                className="min-w-0 flex-1 truncate text-[16px] font-extrabold text-slate-50"
+                dir="auto"
+              >
+                {activeAccount.name}
+              </span>
+              <span className="chip-plan shrink-0">
+                {activeAccount.isTrialing && typeof activeAccount.trialDaysRemaining === 'number'
+                  ? `Trial · ${activeAccount.trialDaysRemaining} روز مانده`
+                  : activeAccount.plan}
+              </span>
+              <ChevronLeft className="h-4 w-4 shrink-0 text-slate-300/60" />
+            </span>
+            <span className="mt-3 flex flex-wrap items-end justify-between gap-x-4 gap-y-1">
+              <span
+                className={`font-mono text-[24px] font-extrabold leading-none tabular-nums ${
+                  activeAccount.creditRemaining <= 0
+                    ? 'text-rose-400'
+                    : activeAccount.creditRemaining < 0.5
+                      ? 'text-amber-300'
+                      : 'text-slate-50'
+                }`}
+              >
+                ${activeAccount.creditRemaining.toFixed(2)}
+                <span className="text-[12px] font-normal text-slate-300/60">
+                  {' '}
+                  از ${activeAccount.creditLimit}
+                </span>
+              </span>
+              <span className="text-[11.5px] text-slate-300/70 tabular-nums">
+                {(activeAccount.projects || []).filter((p) => !p.isDeletedOnRailway).length} پروژه
+                {' · '}
+                {accountServices(activeAccount).filter((s) => s.status === 'healthy').length} از{' '}
+                {accountServices(activeAccount).length} سرویس آنلاین
+                {activeAccount.email ? (
+                  <>
+                    {' · '}
+                    <span className="font-mono" dir="ltr">
+                      {activeAccount.email}
+                    </span>
+                  </>
+                ) : null}
+              </span>
+            </span>
+            <span className="mt-3 block">
+              <CreditBar
+                remaining={activeAccount.creditRemaining}
+                limit={activeAccount.creditLimit}
+              />
+            </span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setActiveTab('accounts')}
+            className="glass block w-full rounded-[24px] p-4 text-right btn-press sm:p-5"
+          >
+            <span className="flex items-center gap-2.5">
+              <StatusDot tone="ok" />
+              <span className="min-w-0 flex-1 truncate text-[16px] font-extrabold text-slate-50">
+                همه اکانت‌ها
+              </span>
+              <ChevronLeft className="h-4 w-4 shrink-0 text-slate-300/60" />
+            </span>
+            <span className="mt-2 block text-[11.5px] leading-relaxed text-slate-300/70 tabular-nums">
+              الان اکانت خاصی انتخاب نشده و نمای کلی {accounts.length} اکانت با {healthyServicesCount}{' '}
+              سرویس آنلاین فعال است. برای انتخاب اکانت فعال، از منوی بالای صفحه یا لیست اکانت‌ها یکی
+              را انتخاب کنید.
+            </span>
+          </button>
+        )}
       </section>
 
       {/* Needs attention */}
