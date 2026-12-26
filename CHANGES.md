@@ -1,3 +1,33 @@
+# Railway Node Hub — Parallel refresh, add-account popup, in-account resources
+
+- **Add account is a popup:** «افزودن اکانت» (accounts tab, header menu,
+  home) opens a glass modal/bottom-sheet with the same token form instead
+  of expanding an inline collapsible panel.
+- **Resource usage only inside the account:** the standalone «مصرف منابع»
+  section/tab and its Settings/header entries are removed; CPU/RAM/
+  requests charts, node allocation and the comparison table now live in
+  the account page, scoped to that account's services. The account ⋯
+  «مصرف منابع» item lands on that section.
+
+## Parallel account refresh (active account first)
+
+Account refresh no longer trickles one-by-one across the 20s window.
+Each cycle (and manual header refresh) refreshes accounts in parallel
+batches of 8, the account currently on screen first; switching accounts
+refreshes the new one immediately. The header refresh button shows
+done/total progress during a manual sweep.
+
+- Same 20s cadence and same total upstream calls per minute — only the
+  burst shape changes.
+- Server-side, one global pool caps in-flight Railway calls at 16 across
+  ALL accounts (previously each account had its own ≤6 pool, so parallel
+  accounts could already reach ~30 concurrent calls); per-account cap
+  stays 6, and the active account's calls jump the global queue.
+- Per-account single-flight and error isolation unchanged: one failing
+  account never blocks the others.
+
+---
+
 # Railway Node Hub — Liquid Glass redesign
 
 UI restructured from four tabs (داشبورد / نودها / مصرف منابع / اکانت‌ها) into

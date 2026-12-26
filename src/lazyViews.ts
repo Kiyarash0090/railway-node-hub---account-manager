@@ -15,8 +15,6 @@ const loadAccounts = () =>
   import('./components/AccountsManager').then((m) => ({ default: m.AccountsManager }));
 const loadNodes = () =>
   import('./components/AccountDetail').then((m) => ({ default: m.AccountDetail }));
-const loadMetrics = () =>
-  import('./components/MetricsDashboard').then((m) => ({ default: m.MetricsDashboard }));
 const loadDeployModal = () =>
   import('./components/DeployModal').then((m) => ({ default: m.DeployModal }));
 const loadTelegramBackupModal = () =>
@@ -30,7 +28,6 @@ export const HomeViewLazy = lazy(loadHome);
 export const SettingsViewLazy = lazy(loadSettings);
 export const AccountsManagerLazy = lazy(loadAccounts);
 export const NodesViewLazy = lazy(loadNodes);
-export const MetricsDashboardLazy = lazy(loadMetrics);
 export const DeployModalLazy = lazy(loadDeployModal);
 export const TelegramBackupModalLazy = lazy(loadTelegramBackupModal);
 export const AccountMenuModalLazy = lazy(loadAccountMenuModal);
@@ -40,7 +37,6 @@ const TAB_LOADERS: Partial<Record<HubTab, () => Promise<unknown>>> = {
   accounts: loadAccounts,
   account: loadNodes,
   settings: loadSettings,
-  metrics: loadMetrics,
 };
 
 /** Warm a tab's chunk (nav hover/focus/touch). Fire-and-forget. */
@@ -67,7 +63,6 @@ export function preloadAllViewsIdle(): void {
     preloadTab('accounts');
     preloadTab('account');
     preloadTab('settings');
-    preloadTab('metrics');
     preloadDeployModal();
     preloadTelegramBackupModal();
     preloadAccountMenuModal();

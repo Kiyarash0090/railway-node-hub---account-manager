@@ -71,7 +71,7 @@ export async function validateRailwayToken(token: string): Promise<ValidateToken
   }
 }
 
-export async function syncRailwayProjects(token: string): Promise<{
+export async function syncRailwayProjects(token: string, priority = false): Promise<{
   projects?: any[];
   count?: number;
   error?: string;
@@ -93,7 +93,7 @@ export async function syncRailwayProjects(token: string): Promise<{
     const res = await fetch('/api/railway/sync-projects', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token: token.trim() }),
+      body: JSON.stringify({ token: token.trim(), priority }),
     });
     const data = await res.json();
     data.httpStatus = res.status;

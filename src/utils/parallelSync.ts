@@ -1,16 +1,19 @@
-/** Staggered account-sync scheduler + per-account sync gate (Phase 3).
+/** Parallel account-sync scheduler + per-account sync gate.
  *
- *  Before: the 'all' view synced every account in one burst every 20s
- *  (5 concurrent, the rest queued behind them), so Railway saw a spike of
- *  ~25 sync fan-outs at once, then 20s of silence. Now account starts are
- *  spread evenly across the same 20s window — each account still syncs
- *  every ~20s, at most `concurrency` at a time, but starts are paced
- *  window/N apart. Manual refresh stays an immediate full sweep. */
+ *  Every account refreshes once per `windowMs` (20s) cycle, but starts are
+ *  NOT paced one-by-one across the window any more: a cycle runs in
+ *  parallel batches of `concurrency` accounts, the account the user is
+ *  currently on first, so a full refresh finishes in a few seconds
+ *  instead of trickling in over the whole window. Total upstream call
+ *  volume per minute is unchanged (same accounts, same cadence) — only
+ *  the burst shape changes, and the server caps total in-flight Railway
+ *  calls across all accounts (see GLOBAL_SYNC_POOL_LIMIT in server.ts),
+ *  so parallelism cannot turn into a thundering herd. */
 
-export interface StaggerOptions {
+export interface ParallelSyncOptions {
   /** Per-account cadence in continuous mode (20s — unchanged). */
   windowMs: number;
-  /** Max scheduler-started syncs in flight at once (5 — unchanged cap). */
+  /** Max scheduler-started account syncs in flight at once. */
   concurrency: number;
   run: (accountId: string) => Promise<void>;
   now?: () => number;
@@ -24,7 +27,7 @@ interface Entry {
   inFlight: boolean;
 }
 
-export class StaggerScheduler {
+export class ParallelSyncScheduler {
   private readonly windowMs: number;
   private readonly concurrency: number;
   private readonly runFn: (accountId: string) => Promise<void>;
@@ -38,18 +41,19 @@ export class StaggerScheduler {
   private disposed = false;
   private timer: unknown = null;
   private running = 0;
-  /** Pacing: next scheduler start may not happen before this time. */
-  private nextAllowedStart = 0;
+  /** The account on screen: starts first in every cycle and refreshes
+   *  immediately when it becomes the active one. */
+  private priorityId: string | null = null;
 
-  constructor(opts: StaggerOptions) {
+  constructor(opts: ParallelSyncOptions) {
     this.windowMs = opts.windowMs;
     this.concurrency = Math.max(1, opts.concurrency);
     this.runFn = opts.run;
     this.nowFn = opts.now ?? (() => Date.now());
     this.setTimeoutFn =
-      opts.setTimeoutFn ?? ((cb, ms) => window.setTimeout(cb, ms));
+      opts.setTimeoutFn ?? ((cb, ms) => globalThis.setTimeout(cb, ms));
     this.clearTimeoutFn =
-      opts.clearTimeoutFn ?? ((h) => window.clearTimeout(h as number));
+      opts.clearTimeoutFn ?? ((h) => globalThis.clearTimeout(h as number));
   }
 
   get size(): number {
@@ -64,109 +68,79 @@ export class StaggerScheduler {
     return this.entries.get(accountId)?.nextDue ?? null;
   }
 
-  private spacing(): number {
-    return this.windowMs / Math.max(1, this.entries.size);
-  }
-
-  /** Reconcile the account list. The initial population is spread across
-   *  the first window (account i due at i*spacing) instead of bursting;
-   *  an account added later is due immediately; a removed account is
-   *  dropped (an in-flight sync finishes but is never rescheduled);
-   *  reordering changes nothing — dues are keyed by id, so no account is
-   *  starved or double-synced by list churn. */
+  /** Reconcile the account list. New accounts are due immediately (the
+   *  concurrency cap batches them, priority account first); a removed
+   *  account is dropped (an in-flight sync finishes but is never
+   *  rescheduled). */
   setAccounts(ids: string[]): void {
     const now = this.nowFn();
-    const initialPopulation = this.entries.size === 0 && ids.length > 1;
-    const spacing = this.windowMs / Math.max(1, ids.length);
     const seen = new Set<string>();
-    ids.forEach((id, i) => {
+    for (const id of ids) {
       seen.add(id);
       if (!this.entries.has(id)) {
-        this.entries.set(id, {
-          nextDue: initialPopulation ? now + i * spacing : now,
-          lastStart: null,
-          inFlight: false,
-        });
-        // A newly added account syncs immediately — pacing must not hold
-        // it behind the previous start's slot (concurrency cap still
-        // applies, and already-overdue accounts still go first).
-        if (!initialPopulation) {
-          this.nextAllowedStart = Math.min(this.nextAllowedStart, now);
-        }
+        this.entries.set(id, { nextDue: now, lastStart: null, inFlight: false });
       }
-    });
+    }
     for (const id of [...this.entries.keys()]) {
       if (!seen.has(id)) this.entries.delete(id);
     }
     this.pump();
   }
 
-  /** Continuous mode = the 'all' view: every account every windowMs.
-   *  Turning it on spreads dues across the next window (keeping an
-   *  already-earlier due, which is fresher); turning it off cancels
-   *  pending dues — the 5-minute sweepOnce covers other accounts while a
-   *  single account is on screen. */
+  /** Mark the account the user is on. It goes first in every cycle, and
+   *  switching to an account refreshes it right away (unless it synced
+   *  in the last few seconds) instead of waiting for its cycle slot. */
+  setPriority(accountId: string | null): void {
+    this.priorityId = accountId;
+    if (!accountId || !this.continuous) return;
+    const entry = this.entries.get(accountId);
+    if (!entry || entry.inFlight) return;
+    const now = this.nowFn();
+    if (entry.lastStart !== null && now - entry.lastStart < 5_000) return;
+    entry.nextDue = Math.min(entry.nextDue, now);
+    this.pump();
+  }
+
+  /** Continuous mode: every account every windowMs, in parallel batches.
+   *  Turning it on makes everything due now (first cycle starts at once,
+   *  priority account first); turning it off cancels pending dues. */
   setContinuous(on: boolean): void {
     if (this.continuous === on) return;
     this.continuous = on;
     const now = this.nowFn();
-    if (on) {
-      const spacing = this.spacing();
-      let slot = 0;
-      for (const entry of this.entries.values()) {
-        if (entry.inFlight) {
-          entry.nextDue = (entry.lastStart ?? now) + this.windowMs;
-        } else {
-          entry.nextDue = Math.min(entry.nextDue, now + slot * spacing);
-        }
-        slot += 1;
-      }
-    } else {
-      // Cancel future dues only: an already-due entry is pending
-      // immediate work (e.g. a just-added account queued behind the
-      // concurrency cap) and must still run once.
-      for (const entry of this.entries.values()) {
-        if (entry.nextDue > now) entry.nextDue = Number.POSITIVE_INFINITY;
-      }
+    for (const entry of this.entries.values()) {
+      if (entry.inFlight) continue;
+      if (on) entry.nextDue = Math.min(entry.nextDue, now);
+      else if (entry.nextDue > now) entry.nextDue = Number.POSITIVE_INFINITY;
     }
     this.pump();
   }
 
-  /** One staggered pass over all accounts (the 5-minute sweep in
-   *  single-account view): starts spread across one window instead of
-   *  bursting. Accounts synced within `skipIfSyncedWithinMs` (the one on
-   *  screen, refreshed every 20s) are skipped — they are already fresh. */
+  /** One parallel pass over all accounts. Accounts synced within
+   *  `skipIfSyncedWithinMs` (the one on screen) are skipped — already
+   *  fresh. */
   sweepOnce(skipIfSyncedWithinMs = 15_000): void {
     const now = this.nowFn();
-    const spacing = this.spacing();
-    let slot = 0;
     for (const entry of this.entries.values()) {
       if (entry.inFlight) continue;
       if (entry.lastStart !== null && now - entry.lastStart < skipIfSyncedWithinMs) {
         continue;
       }
-      entry.nextDue = Math.min(entry.nextDue, now + slot * spacing);
-      slot += 1;
+      entry.nextDue = Math.min(entry.nextDue, now);
     }
     this.pump();
   }
 
   /** A manual full sweep just started these accounts outside the
-   *  scheduler. In continuous mode, re-phase their next dues spread
-   *  around start+window (instead of all clustering at start+window and
-   *  re-bursting); otherwise just record the start for sweepOnce's
-   *  freshness skip. */
+   *  scheduler: record the start and phase the next automatic cycle one
+   *  window later, so manual + automatic do not double-sync. */
   noteExternalStarts(ids: string[], at = this.nowFn()): void {
-    const spacing = this.spacing();
-    const spread = ((ids.length - 1) * spacing) / 2;
-    ids.forEach((id, i) => {
+    for (const id of ids) {
       const entry = this.entries.get(id);
-      if (!entry) return;
+      if (!entry) continue;
       entry.lastStart = at;
-      if (this.continuous) {
-        entry.nextDue = at + this.windowMs + i * spacing - spread;
-      }
-    });
+      if (this.continuous) entry.nextDue = at + this.windowMs;
+    }
     this.pump();
   }
 
@@ -176,21 +150,11 @@ export class StaggerScheduler {
     this.clearTimer();
   }
 
-  /** Tab visible again: overdue accounts are re-spread from now (first
-   *  one immediately) instead of bursting; accounts not yet due keep
-   *  their slot, so a brief hide costs no extra syncs. */
+  /** Tab visible again: everything overdue refreshes now, in parallel
+   *  batches, priority account first. */
   resume(): void {
     if (!this.paused) return;
     this.paused = false;
-    const now = this.nowFn();
-    this.nextAllowedStart = Math.min(this.nextAllowedStart, now);
-    const overdue = [...this.entries.values()]
-      .filter((e) => !e.inFlight && e.nextDue <= now)
-      .sort((a, b) => a.nextDue - b.nextDue);
-    const spacing = this.spacing();
-    overdue.forEach((entry, i) => {
-      entry.nextDue = now + i * spacing;
-    });
     this.pump();
   }
 
@@ -210,12 +174,24 @@ export class StaggerScheduler {
     if (this.disposed || this.paused) return;
     const now = this.nowFn();
     while (this.running < this.concurrency) {
-      if (now < this.nextAllowedStart) break;
       let bestId: string | null = null;
       let best: Entry | null = null;
       for (const [id, entry] of this.entries) {
         if (entry.inFlight || entry.nextDue > now) continue;
-        if (!best || entry.nextDue < best.nextDue) {
+        if (!best || bestId === null) {
+          best = entry;
+          bestId = id;
+          continue;
+        }
+        // Priority account first, then most overdue.
+        const idIsPriority = id === this.priorityId;
+        const bestIsPriority = bestId === this.priorityId;
+        if (idIsPriority !== bestIsPriority) {
+          if (idIsPriority) {
+            best = entry;
+            bestId = id;
+          }
+        } else if (entry.nextDue < best.nextDue) {
           best = entry;
           bestId = id;
         }
@@ -232,7 +208,6 @@ export class StaggerScheduler {
     entry.nextDue = this.continuous
       ? now + this.windowMs
       : Number.POSITIVE_INFINITY;
-    this.nextAllowedStart = now + this.spacing();
     this.running += 1;
     let result: Promise<void>;
     try {
@@ -262,17 +237,14 @@ export class StaggerScheduler {
       if (!entry.inFlight && entry.nextDue < earliest) earliest = entry.nextDue;
     }
     if (!Number.isFinite(earliest)) return;
-    // Wake at the next due time, or at the pacing gate if work is already
-    // due but starts are being paced.
-    const wakeAt = earliest <= now ? Math.max(now, this.nextAllowedStart) : earliest;
-    if (wakeAt <= now && this.running >= this.concurrency) {
+    if (earliest <= now && this.running >= this.concurrency) {
       // All slots busy; finish() will pump again. No timer needed.
       return;
     }
     this.timer = this.setTimeoutFn(() => {
       this.timer = null;
       this.pump();
-    }, Math.max(0, wakeAt - now));
+    }, Math.max(0, earliest - now));
   }
 }
 

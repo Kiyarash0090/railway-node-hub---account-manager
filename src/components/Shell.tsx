@@ -28,9 +28,9 @@ export const NAV_ITEMS: { id: HubTab; label: string; icon: React.ComponentType<{
   { id: 'settings', label: 'تنظیمات', icon: Settings },
 ];
 
-/** Which nav section a tab belongs to (account detail + metrics live under اکانت‌ها). */
+/** Which nav section a tab belongs to (account detail lives under اکانت‌ها). */
 export function navSection(tab: HubTab): HubTab {
-  return tab === 'account' || tab === 'metrics' ? 'accounts' : tab;
+  return tab === 'account' ? 'accounts' : tab;
 }
 
 export const BrandMark: React.FC<{ size?: number }> = ({ size = 34 }) => (
@@ -161,6 +161,7 @@ export const Topbar: React.FC<TopbarProps> = ({ onOpenAddAccount, onOpenSearch }
     totalCreditsRemaining,
     syncAccountProjects,
     isSyncingProjects,
+    syncProgress,
     deployJob,
     setDeployJob,
   } = useHubData();
@@ -426,10 +427,15 @@ export const Topbar: React.FC<TopbarProps> = ({ onOpenAddAccount, onOpenSearch }
           <button
             type="button"
             onClick={() => syncAccountProjects('all')}
-            className="btn-glass flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-            title="به‌روزرسانی و همگام‌سازی پروژه‌ها از ریلیوی"
+            className="btn-glass flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-full px-2.5"
+            title="به‌روزرسانی موازی همه اکانت‌ها (اکانت فعال اول)"
           >
             <RefreshCw className={`h-4 w-4 ${isSyncingProjects ? 'animate-spin text-sky-400' : ''}`} />
+            {syncProgress && (
+              <span dir="ltr" className="text-[10px] font-semibold tabular-nums text-sky-300">
+                {syncProgress.done}/{syncProgress.total}
+              </span>
+            )}
           </button>
 
         </div>

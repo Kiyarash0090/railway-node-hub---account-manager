@@ -5,7 +5,7 @@
 
 export class BoundedPool {
   private active = 0;
-  private readonly queue: Array<() => void> = [];
+  private readonly queue: Array<{ resolve: () => void; priority: number }> = [];
 
   constructor(private readonly limit: number) {}
 
@@ -13,9 +13,21 @@ export class BoundedPool {
     return this.active;
   }
 
-  async run<T>(fn: () => Promise<T>): Promise<T> {
+  get queued(): number {
+    return this.queue.length;
+  }
+
+  /** `priority` (higher first, FIFO within a priority) lets the account
+   *  the user is looking at jump ahead of queued background work instead
+   *  of waiting its turn behind a full refresh cycle. */
+  async run<T>(fn: () => Promise<T>, priority = 0): Promise<T> {
     if (this.active >= this.limit) {
-      await new Promise<void>((resolve) => this.queue.push(resolve));
+      await new Promise<void>((resolve) => {
+        const entry = { resolve, priority };
+        const idx = this.queue.findIndex((q) => q.priority < priority);
+        if (idx === -1) this.queue.push(entry);
+        else this.queue.splice(idx, 0, entry);
+      });
       // Slot ownership was handed to us by the finishing task; `active`
       // already counts us, so do not increment again.
     } else {
@@ -27,7 +39,7 @@ export class BoundedPool {
       const next = this.queue.shift();
       if (next) {
         // Hand the slot straight to the next waiter (active unchanged).
-        next();
+        next.resolve();
       } else {
         this.active -= 1;
       }

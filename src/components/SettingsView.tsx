@@ -1,12 +1,11 @@
 import React, { Suspense, useState } from 'react';
-import { BarChart3, ChevronLeft, DatabaseBackup, Send, User } from 'lucide-react';
+import { ChevronLeft, DatabaseBackup, Send, User } from 'lucide-react';
 import { useHubUI, useBackHandler } from '../context/HubContext';
 import {
   TelegramBackupModalLazy,
   AccountMenuModalLazy,
   preloadTelegramBackupModal,
   preloadAccountMenuModal,
-  preloadTab,
 } from '../lazyViews';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -37,7 +36,7 @@ const Row: React.FC<{
 );
 
 /** تنظیمات: bot config, backup/restore, budget/monitor guard, resource
- *  metrics, PWA install and the admin account — gathered in one place. */
+ *  PWA install and the admin account — gathered in one place. */
 export const SettingsView: React.FC = () => {
   const { setActiveTab } = useHubUI();
   const [isTelegramOpen, setIsTelegramOpen] = useState(false);
@@ -63,13 +62,6 @@ export const SettingsView: React.FC = () => {
         subtitle="ارسال بکاپ به تلگرام/بله، دانلود JSON و بازیابی دیتابیس"
         onClick={() => setIsTelegramOpen(true)}
         onWarm={preloadTelegramBackupModal}
-      />
-      <Row
-        icon={BarChart3}
-        title="مصرف منابع"
-        subtitle="CPU، حافظه و ترافیک سرویس‌ها"
-        onClick={() => setActiveTab('metrics')}
-        onWarm={() => preloadTab('metrics')}
       />
       <Row
         icon={User}

@@ -6,8 +6,9 @@ import {
   Activity,
   Server,
 } from 'lucide-react';
-import { useHubData, useHubUI } from '../context/HubContext';
-import { MetricDataPoint } from '../types';
+import { useHubData } from '../context/HubContext';
+import { MetricDataPoint, RailwayAccount } from '../types';
+import { accountServices } from './glass';
 import { ServiceIcon, isIconUrl } from './ServiceIcon';
 
 interface AreaChartProps {
@@ -119,52 +120,44 @@ const AreaChart = React.memo<AreaChartProps>(({ data, dataKey, color, maxValue, 
     );
 });
 
-export const MetricsDashboard: React.FC = () => {
-  const { allServices, accounts, serviceHistoryMetrics } = useHubData();
-  const { activeAccountId } = useHubUI();
-  const [selectedServiceId, setSelectedServiceId] = useState<string>(allServices[0]?.id || 'all');
-
-  const activeServices = useMemo(
-    () => allServices.filter((s) => activeAccountId === 'all' || s.accountId === activeAccountId),
-    [allServices, activeAccountId]
-  );
+/** مصرف منابع, shown only inside the account page and scoped to that
+ *  account's services (the standalone metrics section was removed). */
+export const AccountResources: React.FC<{ account: RailwayAccount }> = ({ account }) => {
+  const { serviceHistoryMetrics } = useHubData();
+  const services = useMemo(() => accountServices(account), [account]);
+  const [selectedServiceId, setSelectedServiceId] = useState<string>('');
 
   const currentService = useMemo(
-    () => allServices.find((s) => s.id === selectedServiceId) || allServices[0],
-    [allServices, selectedServiceId]
+    () => services.find((s) => s.id === selectedServiceId) || services[0],
+    [services, selectedServiceId]
   );
   const currentHistory =
     (currentService && serviceHistoryMetrics[currentService.id]) ||
     currentService?.historyMetrics ||
     [];
 
-  const accountNameById = useMemo(
-    () => new Map(accounts.map((a) => [a.id, a.name])),
-    [accounts]
-  );
-
   return (
-    <div className="stagger-in space-y-4 pb-32 lg:pb-10 w-full max-w-full overflow-hidden">
+    <section id="account-resources" className="scroll-mt-24 space-y-4 w-full max-w-full overflow-hidden">
 
       {/* Header & Controls */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
         <div>
-          <h1 className="text-base sm:text-xl font-black text-slate-100 flex items-center gap-2">
-            <BarChart3 className="h-5 w-5 sm:h-6 sm:w-6 text-sky-400 shrink-0" />
+          <h2 className="text-[15px] font-extrabold text-slate-50 flex items-center gap-2">
+            <BarChart3 className="h-4.5 w-4.5 text-sky-400 shrink-0" />
             <span>مصرف منابع</span>
-          </h1>
+          </h2>
           <p className="text-xs text-slate-400 mt-0.5">
-            پایش لحظه‌ای مصرف پردازنده، حافظه رم و درخواست‌های ورودی به کانتینرها
+            پایش لحظه‌ای مصرف پردازنده، حافظه رم و درخواست‌های ورودی سرویس‌های همین اکانت
           </p>
         </div>
 
         <div className="w-full sm:w-auto">
           <select
-            value={selectedServiceId}
+            value={currentService?.id || ''}
             onChange={(e) => setSelectedServiceId(e.target.value)}
             className="w-full sm:w-auto rounded-xl glass-input px-3 py-2 text-xs font-semibold cursor-pointer text-slate-100"
           >
-            {activeServices.map((srv) => (
+            {services.map((srv) => (
               <option key={srv.id} value={srv.id}>
                 {isIconUrl(srv.icon) ? '🖼' : srv.icon || '⚡'} {srv.name} ({srv.region})
               </option>
@@ -304,7 +297,14 @@ export const MetricsDashboard: React.FC = () => {
         </div>
       )}
 
-      {/* Comparison Table */}
+      {services.length === 0 && (
+        <div className="glass-lite rounded-[20px] p-6 text-center text-xs text-slate-300/80">
+          این اکانت سرویسی ندارد؛ مصرف منابعی برای نمایش نیست.
+        </div>
+      )}
+
+      {/* Comparison Table (this account's services only) */}
+      {services.length > 0 && (
       <div className="rounded-[20px] glass-lite p-4 sm:p-5 max-w-full overflow-hidden">
         <h3 className="text-xs sm:text-sm font-bold text-slate-100 mb-3 flex items-center gap-2">
           <Activity className="h-4 w-4 text-sky-400 shrink-0" />
@@ -316,7 +316,6 @@ export const MetricsDashboard: React.FC = () => {
             <thead>
               <tr className="border-b border-white/[0.08] text-slate-400 text-[11px]">
                 <th className="pb-2.5 pr-2 font-semibold">نام نود / سرویس</th>
-                <th className="pb-2.5 px-2 font-semibold">اکانت</th>
                 <th className="pb-2.5 px-2 font-semibold">وضعیت</th>
                 <th className="pb-2.5 px-2 font-semibold">پردازنده</th>
                 <th className="pb-2.5 px-2 font-semibold">حافظه</th>
@@ -325,8 +324,7 @@ export const MetricsDashboard: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-white/[0.06]">
-              {allServices.map((s) => {
-                const accName = accountNameById.get(s.accountId);
+              {services.map((s) => {
                 const isSelected = currentService?.id === s.id;
                 return (
                   <tr
@@ -342,7 +340,6 @@ export const MetricsDashboard: React.FC = () => {
                         {s.name}
                       </span>
                     </td>
-                    <td className="py-2.5 px-2 text-slate-400 truncate max-w-[90px]">{accName}</td>
                     <td className="py-2.5 px-2">
                       <span
                         className={`text-[10px] font-semibold ${
@@ -369,7 +366,8 @@ export const MetricsDashboard: React.FC = () => {
           </table>
         </div>
       </div>
+      )}
 
-    </div>
+    </section>
   );
 };

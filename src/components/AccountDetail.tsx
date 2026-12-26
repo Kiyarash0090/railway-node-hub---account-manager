@@ -1,6 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
-  BarChart3,
   CheckCircle2,
   ChevronRight,
   MoreHorizontal,
@@ -11,6 +10,7 @@ import {
 import { useHubData, useHubUI, useBackHandler } from '../context/HubContext';
 import { regionLabel } from '../types';
 import { NodesView } from './NodesView';
+import { AccountResources } from './AccountResources';
 import { accountDotTone, accountServices, CreditBar, StatusDot } from './glass';
 import { AccountActionsSheet, renameAccountEverywhere } from './AccountActions';
 
@@ -31,6 +31,22 @@ export const AccountDetail: React.FC<{ onOpenDeploy: () => void }> = ({ onOpenDe
   const [tagDraft, setTagDraft] = useState('');
 
   useBackHandler(editingTags, () => setEditingTags(false));
+
+  // Landed here from the ⋯ «مصرف منابع» item: scroll to that section.
+  useEffect(() => {
+    let flag: string | null = null;
+    try {
+      flag = sessionStorage.getItem('hub-scroll-resources');
+      if (flag) sessionStorage.removeItem('hub-scroll-resources');
+    } catch {}
+    if (!flag) return;
+    const t = window.setTimeout(() => {
+      document
+        .getElementById('account-resources')
+        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 80);
+    return () => window.clearTimeout(t);
+  }, [acc?.id]);
 
   const services = useMemo(() => (acc ? accountServices(acc) : []), [acc]);
 
@@ -148,14 +164,6 @@ export const AccountDetail: React.FC<{ onOpenDeploy: () => void }> = ({ onOpenDe
         <span className="order-5 h-0 basis-full sm:hidden" aria-hidden="true" />
         <span className="chip-plan order-6 shrink-0 sm:order-4">{trialLabel}</span>
         <span className="order-5 hidden flex-1 sm:block" />
-        <button
-          type="button"
-          onClick={() => setActiveTab('metrics')}
-          className="btn-glass order-6 hidden items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12px] font-semibold md:inline-flex"
-        >
-          <BarChart3 className="h-3.5 w-3.5" />
-          مصرف منابع
-        </button>
         <button
           type="button"
           onClick={() => setSheetOpen(true)}
@@ -285,6 +293,9 @@ export const AccountDetail: React.FC<{ onOpenDeploy: () => void }> = ({ onOpenDe
         </div>
 
       </section>
+
+      {/* Resource usage lives here, inside the account page only. */}
+      <AccountResources key={acc.id} account={acc} />
 
       {/* Services of this account */}
       <NodesView onOpenDeploy={onOpenDeploy} embedded />

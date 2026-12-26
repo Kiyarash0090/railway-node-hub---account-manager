@@ -98,7 +98,7 @@ export function startVisibilityGatedPoll(
   };
 }
 
-/** Delay for the debounced state save. Staggered sync dirties state
+/** Delay for the debounced state save. Parallel sync dirties state
  *  every ~800ms (25 accounts / 20s) — wider than the 600ms user-edit
  *  debounce, so a plain debounce would fire a full PUT between accounts.
  *  Sync-origin changes therefore pass debounceMs = maxWaitMs: they save

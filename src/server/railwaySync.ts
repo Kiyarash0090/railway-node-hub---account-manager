@@ -10,8 +10,11 @@
  *  service. Domains stay in sync: service cards display them without opening
  *  anything (NodesView card + OverviewDashboard).
  *
- *  Every fan-out phase shares ONE BoundedPool (≤6 in flight total), and
- *  workspaces orchestrate concurrently under that same cap.
+ *  Every fan-out phase shares one pool: ≤6 in flight for this account,
+ *  and when the caller passes the server-wide pool, ≤GLOBAL_SYNC_POOL_LIMIT
+ *  Railway calls in flight across ALL accounts syncing in parallel — so
+ *  refreshing many accounts at once cannot burst Railway. The account
+ *  the user is on passes priority and its calls jump the global queue.
  *
  *  Error semantics: a transient failure in one section (domains, deployments,
  *  auditLogs) never overwrites good previous data with {}/[] — the previous
@@ -23,6 +26,12 @@ import { BoundedPool } from '../utils/concurrency';
 
 export const RAILWAY_GRAPHQL_URL = 'https://backboard.railway.app/graphql/v2';
 export const SYNC_POOL_LIMIT = 6;
+/** Server-wide cap on in-flight Railway calls across every account
+ *  syncing in parallel (8 accounts client-side). Previously each account
+ *  had its own ≤6 pool, so 5 parallel accounts could already reach ~30
+ *  concurrent upstream calls; 16 shared is a lower, bounded burst while
+ *  still letting ~3 accounts fan out fully at once. */
+export const GLOBAL_SYNC_POOL_LIMIT = 16;
 
 export interface SectionResult<T> {
   ok: boolean;
@@ -129,9 +138,11 @@ export interface RailwaySync {
       /** Previous synced projects for this account, used to keep good
        *  domains/statuses when a section fetch fails transiently. */
       previousProjects?: any[];
-      /** Shared pool so sibling calls (region resolve) count against the
-       *  same ≤6 cap. A fresh pool is created when not supplied. */
+      /** Server-wide shared pool: this account's calls count against the
+       *  global cap (and its own ≤6 cap). Fresh local pool if omitted. */
       pool?: BoundedPool;
+      /** Higher runs first in the shared pool queue (active account). */
+      priority?: number;
     }
   ): Promise<SyncProjectsResult>;
 }
@@ -462,9 +473,20 @@ export function createRailwaySync(deps: { fetchFn?: FetchFn; now?: () => number 
       workspaceIds?: string[];
       previousProjects?: any[];
       pool?: BoundedPool;
+      priority?: number;
     } = {}
   ): Promise<SyncProjectsResult> {
-    const pool = opts.pool || new BoundedPool(SYNC_POOL_LIMIT);
+    // Two-level cap: ≤SYNC_POOL_LIMIT for this account, and (when a
+    // shared pool is supplied) the global cap across all accounts.
+    // Leaf fetches only — orchestrators never hold a slot while awaiting
+    // sub-tasks, so the nesting cannot deadlock.
+    const localPool = new BoundedPool(SYNC_POOL_LIMIT);
+    const sharedPool = opts.pool;
+    const priority = opts.priority ?? 0;
+    const pool = {
+      run: <T,>(fn: () => Promise<T>): Promise<T> =>
+        localPool.run(() => (sharedPool ? sharedPool.run(fn, priority) : fn())),
+    };
     const stale: SyncProjectsResult['stale'] = { domains: [], deployments: [], auditWorkspaces: [] };
     const previousByProject = new Map<string, any>();
     const previousByService = new Map<string, any>();
@@ -504,7 +526,7 @@ export function createRailwaySync(deps: { fetchFn?: FetchFn; now?: () => number 
     const projectMap = new Map<string, any>();
 
     // Orchestrate every workspace concurrently; the shared pool caps the
-    // actual upstream calls at SYNC_POOL_LIMIT across all phases. The
+    // actual upstream calls at the pool caps across all phases. The
     // orchestrators themselves never hold a pool slot while awaiting
     // sub-tasks, so the pool cannot deadlock.
     const workspaceResults = await Promise.all(

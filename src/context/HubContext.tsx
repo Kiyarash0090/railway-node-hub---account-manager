@@ -12,9 +12,9 @@ import {
 import { INITIAL_ACCOUNTS, INITIAL_LOGS } from '../constants/initialData';
 import { validateRailwayToken, syncRailwayProjects, deleteRailwayProject, restartRailwayService, redeployRailwayService, manualUpdateRailwayService, stopRailwayService, deleteRailwayService, getRailwayServiceMetrics, getRailwayDeployments, getRailwayBuildLogs } from '../services/railwayApi';
 import { extractApiError } from '../utils/githubRepo';
-import { mapWithLimit, BoundedPool } from '../utils/concurrency';
+import { BoundedPool } from '../utils/concurrency';
 import { startVisibilityGatedPoll, saveDelayMs } from '../utils/polling';
-import { StaggerScheduler, SyncGate } from '../utils/staggerSync';
+import { ParallelSyncScheduler, SyncGate } from '../utils/parallelSync';
 import { apiFetch as fetch } from '../services/authApi';
 import { notifyTelegram } from '../services/telegramApi';
 
@@ -116,10 +116,6 @@ function isDeploymentSettled(srv: RailwayService): boolean {
   if (srv.deploymentStopped) return true;
   return status === 'SUCCESS' || status === 'FAILED' || status === 'CRASHED' || status === 'REMOVED';
 }
-
-/** Runs `fn` over `items` with at most `limit` in flight (used to sync accounts
- *  concurrently instead of one Railway-slow call after another). */
-const runWithConcurrency = mapWithLimit;
 
 /** Shallow equality for deploy states, ignoring the updatedAt stamp and
  *  comparing stageTimestamps by value. Used to skip the localStorage
@@ -249,6 +245,8 @@ interface HubDataContextType {
   activeAccount: RailwayAccount | null;
   alerts: AlertNotification[];
   isSyncingProjects: boolean;
+  /** Manual full-refresh progress (accounts done / total), null when idle. */
+  syncProgress: { done: number; total: number } | null;
   deployJob: DeployJobState | null;
   setDeployJob: React.Dispatch<React.SetStateAction<DeployJobState | null>>;
   serviceDeployStates: Record<string, ServiceDeployState>;
@@ -325,8 +323,8 @@ interface HubDataContextType {
 interface HubUIContextType {
   activeAccountId: string; // specific account id ('' until accounts load)
   setActiveAccountId: (id: string) => void;
-  activeTab: 'home' | 'accounts' | 'account' | 'settings' | 'metrics';
-  setActiveTab: (tab: 'home' | 'accounts' | 'account' | 'settings' | 'metrics') => void;
+  activeTab: 'home' | 'accounts' | 'account' | 'settings';
+  setActiveTab: (tab: 'home' | 'accounts' | 'account' | 'settings') => void;
   theme: 'dark' | 'light';
   toggleTheme: () => void;
   // Mobile Back Button Navigation
@@ -373,12 +371,14 @@ const SERVICE_DEPLOY_DONE_TTL_MS = 60_000;
 /** A "running" job nobody can finish any more (tab closed mid-build) expires. */
 const DEPLOY_JOB_MAX_RUNNING_MS = 30 * 60_000;
 const SERVICE_DEPLOY_MAX_RUNNING_MS = 60 * 60_000;
-export const HUB_TABS = ['home', 'accounts', 'account', 'settings', 'metrics'] as const;
+export const HUB_TABS = ['home', 'accounts', 'account', 'settings'] as const;
 /** Pre-redesign tab ids persisted in localStorage map onto the new sections. */
 const LEGACY_TAB_MAP: Record<string, HubTab> = {
   dashboard: 'home',
   nodes: 'account',
   alerts: 'home',
+  // Standalone resource-usage section removed: it lives in the account page.
+  metrics: 'account',
 };
 export type HubTab = (typeof HUB_TABS)[number];
 
@@ -507,6 +507,7 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [logs, setLogs] = useState<LogEntry[]>(INITIAL_LOGS);
   const [isStreamingLogs, setIsStreamingLogs] = useState<boolean>(true);
   const [isSyncingProjects, setIsSyncingProjects] = useState<boolean>(false);
+  const [syncProgress, setSyncProgress] = useState<{ done: number; total: number } | null>(null);
 
   // Global deploy job — persisted in localStorage so the progress banner in Header
   // survives browser refreshes, tab switches, and closing modals. A FINISHED job
@@ -707,7 +708,7 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // (fingerprint ignores lastChecked/historyMetrics) doesn't either.
   const saveInFlightRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
-  /** When the current unsaved change first appeared. Staggered sync can
+  /** When the current unsaved change first appeared. Parallel sync can
    *  dirty the state every ~800ms for a whole 20s window — wider than
    *  the 600ms debounce, so a plain debounce would fire a full PUT
    *  between accounts. Sync-origin changes (flagged via
@@ -1277,17 +1278,21 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // an effect-based assignment would land one render too late.
   const accountsRefForSync = useRef<RailwayAccount[]>(accounts);
   accountsRefForSync.current = accounts;
+  /** The account on screen — its sync always goes first. */
+  const activeAccountIdRef = useRef(activeAccountId);
+  activeAccountIdRef.current = activeAccountId;
 
-  // Phase 3 sync engine. Every sync of an account — staggered scheduler,
-  // single-account loop, manual refresh, post-action sync — funnels
-  // through one per-account gate (no duplicate concurrent POSTs for the
-  // same account, last-started-wins apply) and one shared pool (total
-  // client sync concurrency stays ≤5 however the calls overlap).
+  // Sync engine. Every sync of an account — parallel scheduler, manual
+  // refresh, post-action sync — funnels through one per-account gate (no
+  // duplicate concurrent POSTs for the same account, last-started-wins
+  // apply) and one shared pool: up to 8 accounts refresh in parallel,
+  // the active account first (priority queue). The server additionally
+  // caps total in-flight Railway calls across all accounts, so this
+  // parallelism cannot burst Railway.
   const syncGateRef = useRef(new SyncGate());
-  const syncPoolRef = useRef(new BoundedPool(5));
-  /** Spinner shows for manual/single-view syncs only. Background
-   *  staggered syncs are near-continuous in the 'all' view; spinning (and
-   *  disabling the refresh button) for them would be a UX regression. */
+  const syncPoolRef = useRef(new BoundedPool(8));
+  /** Spinner shows for manual syncs only; the background cycle runs
+   *  every 20s and spinning for it would be a UX regression. */
   const spinnerSyncCountRef = useRef(0);
 
   /** Merge one account's sync response into its current local state.
@@ -1418,13 +1423,14 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   /** Sync one account through the gate + shared pool. Applies the result
    *  per account as it lands (change detection keeps unchanged accounts
    *  referentially identical, so no re-render and no PUT for them; the
-   *  save max-wait bounds PUTs under continuous staggered change). */
+   *  save max-wait bounds PUTs under continuous parallel-sync change). */
   const syncOneAccount = useCallback(
     (
       accountId: string,
       opts: { trailing?: boolean; spinner?: boolean } = {}
     ): Promise<void> => {
       const gate = syncGateRef.current;
+      const isActive = accountId === activeAccountIdRef.current;
       const promise = gate.run(
         accountId,
         async (seq) => {
@@ -1432,7 +1438,7 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             const acc = accountsRefForSync.current.find((a) => a.id === accountId);
             if (!acc?.token) return;
             try {
-              const res = await syncRailwayProjects(acc.token);
+              const res = await syncRailwayProjects(acc.token, isActive);
               // If Railway was unreachable, keep the existing projects
               // untouched instead of treating the empty result as
               // "everything was deleted". Surface it: a silent skip is
@@ -1470,7 +1476,7 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             } catch (e) {
               console.error('Failed syncing projects for account', accountId, e);
             }
-          });
+          }, isActive ? 1 : 0);
         },
         { trailing: opts.trailing }
       );
@@ -1492,19 +1498,19 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const syncOneAccountRef = useRef(syncOneAccount);
   syncOneAccountRef.current = syncOneAccount;
 
-  /** Staggered scheduler for automatic 'all' syncing: starts spread
-   *  across the 20s window instead of bursting. Created lazily so its
-   *  run callback always reaches the latest syncOneAccount via ref. */
-  const staggerRef = useRef<StaggerScheduler | null>(null);
-  const getStagger = useCallback((): StaggerScheduler => {
-    if (!staggerRef.current) {
-      staggerRef.current = new StaggerScheduler({
+  /** Parallel scheduler for automatic syncing: each 20s cycle refreshes
+   *  every account in batches of 8, active account first. Created lazily
+   *  so its run callback always reaches the latest syncOneAccount. */
+  const schedulerRef = useRef<ParallelSyncScheduler | null>(null);
+  const getScheduler = useCallback((): ParallelSyncScheduler => {
+    if (!schedulerRef.current) {
+      schedulerRef.current = new ParallelSyncScheduler({
         windowMs: 20_000,
-        concurrency: 5,
+        concurrency: 8,
         run: (accountId) => syncOneAccountRef.current(accountId),
       });
     }
-    return staggerRef.current;
+    return schedulerRef.current;
   }, []);
 
   // Manual sync (refresh buttons, post-action syncs): immediate, as
@@ -1514,28 +1520,56 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const syncAccountProjects = useCallback(
     async (targetAccId?: string, opts: { trailing?: boolean } = {}) => {
       const allAccounts = accountsRefForSync.current;
-      const listToSync =
-        targetAccId && targetAccId !== 'all'
-          ? allAccounts.filter((a) => a.id === targetAccId)
-          : allAccounts;
-      if (listToSync.length === 0) return;
-      if (!targetAccId || targetAccId === 'all') {
-        // Re-phase the scheduler around this sweep so the next automatic
-        // cycle spreads instead of re-bursting at sweep+20s.
-        getStagger().noteExternalStarts(listToSync.map((a) => a.id));
+      const isAll = !targetAccId || targetAccId === 'all';
+      const selected = isAll
+        ? allAccounts
+        : allAccounts.filter((a) => a.id === targetAccId);
+      if (selected.length === 0) return;
+      // Active account first, the rest in parallel behind it (the shared
+      // pool caps actual concurrency at 8 and its priority queue keeps
+      // the active account ahead of any queued background syncs).
+      const activeId = activeAccountIdRef.current;
+      const listToSync = isAll
+        ? [...selected].sort((a, b) =>
+            a.id === activeId ? -1 : b.id === activeId ? 1 : 0
+          )
+        : selected;
+      if (isAll) {
+        // Phase the next automatic cycle one window after this sweep so
+        // manual + automatic do not double-sync.
+        getScheduler().noteExternalStarts(listToSync.map((a) => a.id));
       }
-      await runWithConcurrency(listToSync, 5, (acc) =>
-        syncOneAccount(acc.id, { trailing: opts.trailing, spinner: true })
-      );
+      if (listToSync.length > 1) {
+        let done = 0;
+        setSyncProgress({ done: 0, total: listToSync.length });
+        try {
+          await Promise.all(
+            listToSync.map((acc) =>
+              syncOneAccount(acc.id, { trailing: opts.trailing, spinner: true }).finally(
+                () => {
+                  done += 1;
+                  setSyncProgress({ done, total: listToSync.length });
+                }
+              )
+            )
+          );
+        } finally {
+          setSyncProgress(null);
+        }
+      } else {
+        await syncOneAccount(listToSync[0].id, {
+          trailing: opts.trailing,
+          spinner: true,
+        });
+      }
     },
-    [syncOneAccount, getStagger]
+    [syncOneAccount, getScheduler]
   );
 
   // Reconcile the scheduler with the account list once state is loaded.
-  // The initial population spreads across the first 20s window (replacing
-  // the old immediate burst sweep on load; persisted data shows meanwhile
-  // and each account refreshes within the window). Accounts added later
-  // sync immediately; removed accounts are dropped from scheduler+gate.
+  // The first cycle refreshes every account in parallel batches (active
+  // first); persisted data shows meanwhile. Accounts added later sync
+  // immediately; removed accounts are dropped from scheduler+gate.
   const schedulerIdsRef = useRef<string>('');
   useEffect(() => {
     if (!stateReady) return;
@@ -1548,24 +1582,29 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     for (const id of prevIds) {
       if (!idSet.has(id)) syncGateRef.current.forget(id);
     }
-    const scheduler = getStagger();
+    const scheduler = getScheduler();
     if (document.visibilityState !== 'visible') scheduler.pause();
     scheduler.setAccounts(ids);
-  }, [stateReady, accounts, getStagger]);
+  }, [stateReady, accounts, getScheduler]);
 
-  // Continuous staggered syncing of every account (starts spread across
-  // the 20s window) — the freshness the old all-accounts view had, kept
-  // now that one specific account is always selected.
+  // Continuous parallel syncing of every account on the 20s cadence.
   useEffect(() => {
     if (!stateReady) return;
-    getStagger().setContinuous(true);
-  }, [stateReady, getStagger]);
+    getScheduler().setContinuous(true);
+  }, [stateReady, getScheduler]);
 
-  // Pause staggered starts while the tab is hidden; on return, overdue
-  // accounts re-spread from now (first one immediately).
+  // The account on screen is the scheduler's priority: first in every
+  // cycle, and refreshed immediately when the user switches to it.
+  useEffect(() => {
+    if (!stateReady || !activeAccountId) return;
+    getScheduler().setPriority(activeAccountId);
+  }, [stateReady, activeAccountId, getScheduler]);
+
+  // Pause new sync starts while the tab is hidden; on return, overdue
+  // accounts refresh at once in parallel batches, active first.
   useEffect(() => {
     if (!stateReady) return;
-    const scheduler = getStagger();
+    const scheduler = getScheduler();
     if (document.visibilityState !== 'visible') scheduler.pause();
     const onVisibility = () => {
       if (document.visibilityState === 'visible') scheduler.resume();
@@ -1573,7 +1612,7 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
     document.addEventListener('visibilitychange', onVisibility);
     return () => document.removeEventListener('visibilitychange', onVisibility);
-  }, [stateReady, getStagger]);
+  }, [stateReady, getScheduler]);
 
   // Refresh Account Balances & Check Budget Guard Triggers
   // Credit figures come from Railway via syncAccountProjects; nothing is simulated locally.
@@ -2400,6 +2439,7 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       activeAccount,
       alerts,
       isSyncingProjects,
+      syncProgress,
       deployJob,
       setDeployJob,
       serviceDeployStates,
@@ -2436,6 +2476,7 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       activeAccount,
       alerts,
       isSyncingProjects,
+      syncProgress,
       deployJob,
       setDeployJob,
       serviceDeployStates,

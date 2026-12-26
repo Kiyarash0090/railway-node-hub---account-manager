@@ -4,12 +4,12 @@ import { AuthGate } from './components/AuthGate';
 import { Sidebar, Topbar, navSection } from './components/Shell';
 import { MobileTabBar } from './components/MobileTabBar';
 import { GlobalSearch } from './components/GlobalSearch';
+import { AddAccountModal } from './components/AddAccountModal';
 import { UpdatePrompt } from './components/UpdatePrompt';
 import {
   HomeViewLazy,
   AccountsManagerLazy,
   NodesViewLazy,
-  MetricsDashboardLazy,
   SettingsViewLazy,
   DeployModalLazy,
   preloadAllViewsIdle,
@@ -42,6 +42,7 @@ const AppContent: React.FC = () => {
   const [isDeployOpen, setIsDeployOpen] = useState(false);
   const [deployEverOpened, setDeployEverOpened] = useState(false);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [isAddAccountOpen, setIsAddAccountOpen] = useState(false);
   const mainRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
@@ -92,12 +93,14 @@ const AppContent: React.FC = () => {
     activeTab: navSection(activeTab),
     onTabChange: setActiveTab,
     containerRef: mainRef,
-    disabled: isDeployOpen || isSearchOpen,
+    disabled: isDeployOpen || isSearchOpen || isAddAccountOpen,
   });
 
+  // Add-account is a popup now, opened in place from the header, home or
+  // the accounts tab — no tab switch, no inline collapsible form.
   const handleOpenAddAccount = useCallback(() => {
-    setActiveTab('accounts');
-  }, [setActiveTab]);
+    setIsAddAccountOpen(true);
+  }, []);
 
   return (
     <div
@@ -128,10 +131,11 @@ const AppContent: React.FC = () => {
             <div key={activeTab} className={pageTransitionClass}>
               <Suspense fallback={<TabFallback />}>
                 {activeTab === 'home' && <HomeViewLazy onOpenAddAccount={handleOpenAddAccount} />}
-                {activeTab === 'accounts' && <AccountsManagerLazy onOpenDeploy={openDeploy} />}
+                {activeTab === 'accounts' && (
+                  <AccountsManagerLazy onOpenAddAccount={handleOpenAddAccount} />
+                )}
                 {activeTab === 'account' && <NodesViewLazy onOpenDeploy={openDeploy} />}
                 {activeTab === 'settings' && <SettingsViewLazy />}
-                {activeTab === 'metrics' && <MetricsDashboardLazy />}
               </Suspense>
             </div>
           </main>
@@ -160,6 +164,7 @@ const AppContent: React.FC = () => {
 
       <MobileTabBar />
       <GlobalSearch open={isSearchOpen} onClose={() => setIsSearchOpen(false)} />
+      <AddAccountModal open={isAddAccountOpen} onClose={() => setIsAddAccountOpen(false)} />
 
       {/* Deploy modal — lazy chunk, mounted on first open, kept mounted after
           so the form draft is preserved across close/reopen. */}

@@ -33,7 +33,7 @@ import {
 import { countUpstream, recordSyncDuration, countStatePut } from './src/server/metrics';
 import { monitorSyncBackoff } from './src/server/bot/monitorBackoff';
 import { createSingleFlight } from './src/server/singleFlight';
-import { createRailwaySync, SYNC_POOL_LIMIT } from './src/server/railwaySync';
+import { createRailwaySync, GLOBAL_SYNC_POOL_LIMIT } from './src/server/railwaySync';
 import { BoundedPool } from './src/utils/concurrency';
 import { tgGetMe, tgSendMessage, tgSendDocument, tgDownloadFile, tgErrorToPersian, botApi } from './src/server/telegram';
 import { normalizeGitHubRepo } from './src/utils/githubRepo';
@@ -622,6 +622,11 @@ async function startServer() {
   // its call count, pool cap and error semantics are stub-testable. Service
   // variables are NOT part of sync any more — see /api/railway/variables.
   const railwaySync = createRailwaySync();
+  /** ONE pool for every account sync on this server: accounts refresh in
+   *  parallel (8 client-side, active first), but total in-flight Railway
+   *  calls stay ≤GLOBAL_SYNC_POOL_LIMIT however many accounts sync at
+   *  once. Priority jobs (the account on screen) jump the queue. */
+  const globalSyncPool = new BoundedPool(GLOBAL_SYNC_POOL_LIMIT);
   const {
     fetchServiceVariablesDetailed,
     fetchServiceDomainsDetailed,
@@ -731,18 +736,20 @@ async function startServer() {
   `;
 
   const meSingleFlight = createSingleFlight<{ status: number; data: any }>();
-  function fetchMe(token: string): Promise<{ status: number; data: any }> {
-    return meSingleFlight(tokenFlightKey(token), async () => {
-      const response = await fetch('https://backboard.railway.app/graphql/v2', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token.trim()}`,
-        },
-        body: JSON.stringify({ query: ME_QUERY }),
-      });
-      return { status: response.status, data: await response.json().catch(() => null) };
-    });
+  function fetchMe(token: string, priority = 0): Promise<{ status: number; data: any }> {
+    return meSingleFlight(tokenFlightKey(token), () =>
+      globalSyncPool.run(async () => {
+        const response = await fetch('https://backboard.railway.app/graphql/v2', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${token.trim()}`,
+          },
+          body: JSON.stringify({ query: ME_QUERY }),
+        });
+        return { status: response.status, data: await response.json().catch(() => null) };
+      }, priority)
+    );
   }
 
   /** Previous synced projects for the account owning this token, so a
@@ -759,13 +766,14 @@ async function startServer() {
   function fetchProjectsShared(
     token: string,
     workspaceIds: string[],
-    pool: BoundedPool
+    priority = 0
   ): Promise<import('./src/server/railwaySync').SyncProjectsResult> {
     return projectsSingleFlight(tokenFlightKey(token), () =>
       fetchAllProjectsWithDeleted(token, {
         workspaceIds,
         previousProjects: previousProjectsForToken(token),
-        pool,
+        pool: globalSyncPool,
+        priority,
       })
     );
   }
@@ -816,7 +824,7 @@ async function startServer() {
   /** Plan limits / credit figures parsed from the shared `me` workspace —
    *  no second upstream call. Region slug resolution (rare, cached) runs
    *  through the sync pool when one is supplied so it counts against the cap. */
-  async function parsePlanLimits(token: string, ws: any, pool?: BoundedPool) {
+  async function parsePlanLimits(token: string, ws: any, priority = 0) {
     const customer = ws?.customer;
     const rawLimit = ws?.subscriptionPlanLimit?.projects;
     const rawServiceLimit = ws?.subscriptionPlanLimit?.project?.services;
@@ -850,7 +858,7 @@ async function startServer() {
       creditUsed,
       creditRemaining,
       plan: ws?.plan ?? null,
-      preferredRegion: pool ? await pool.run(resolveRegion) : await resolveRegion(),
+      preferredRegion: await globalSyncPool.run(resolveRegion, priority),
     };
   }
 
@@ -861,7 +869,7 @@ async function startServer() {
         return res.status(400).json({ valid: false, error: 'Token is missing' });
       }
 
-      const { data } = await fetchMe(token);
+      const { data } = await fetchMe(token, 1);
       if (data?.data?.me) {
         const user = data.data.me;
         const workspace = user.workspaces?.[0];
@@ -901,11 +909,10 @@ async function startServer() {
         // firing a second sync fan-out. Workspace ids come from the `me`
         // above, so the fan-out does not repeat that query either. Region
         // resolution overlaps the fan-out through the same pool.
-        const pool = new BoundedPool(SYNC_POOL_LIMIT);
         const workspaceIds = (user.workspaces || []).map((w: any) => w?.id).filter(Boolean);
         const [syncResult, preferredRegion] = await Promise.all([
-          fetchProjectsShared(token, workspaceIds, pool),
-          pool.run(() => resolveRegionCode(token, workspace?.preferredRegion)),
+          fetchProjectsShared(token, workspaceIds, 1),
+          globalSyncPool.run(() => resolveRegionCode(token, workspace?.preferredRegion), 1),
         ]);
         // On a failed fetch, fall back to an empty list here: account
         // creation still succeeds and the next sync sweep fills projects in.
@@ -1014,7 +1021,7 @@ async function startServer() {
   });
 
   // Dedicated endpoint to sync all current projects & services from Railway for an account token
-  /** Single-flight for sync-projects: the 20s UI sweep, the 5-minute full
+  /** Single-flight for sync-projects: the 20s UI cycle, the 5-minute full
    *  sweep, the bot monitor and manual refreshes can all ask for the same
    *  account at once; concurrent callers share ONE fan-out and get the same
    *  response instead of multiplying Railway calls. Keyed by a SHA-256 hash
@@ -1025,20 +1032,20 @@ async function startServer() {
 
   app.post('/api/railway/sync-projects', async (req, res) => {
     try {
-      const { token } = req.body;
+      const { token, priority } = req.body;
       if (!token) return res.status(400).json({ error: 'Token is required' });
 
       const flightKey = tokenFlightKey(token);
       const { status, body } = await syncSingleFlight(flightKey, async () => {
         const startedAt = Date.now();
         try {
-          return await runSyncProjects(token);
+          return await runSyncProjects(token, priority ? 1 : 0);
         } finally {
           recordSyncDuration(Date.now() - startedAt);
         }
       });
       if (status === 200) {
-        // A successful sync (manual web refresh, staggered sweep, bot)
+        // A successful sync (manual web refresh, parallel cycle, bot)
         // proves the account healthy: clear any monitor failure backoff
         // so automatic monitoring resumes its normal cadence. Failures
         // here do not record backoff — only monitor failures do, so web
@@ -1055,15 +1062,17 @@ async function startServer() {
   });
 
   async function runSyncProjects(
-    token: string
+    token: string,
+    priority = 0
   ): Promise<{ status: number; body: any }> {
     // One combined `me` feeds workspace enumeration AND plan limits (this
     // used to be two separate me queries, one of them after the fan-out).
-    // Plan-limit parsing/region resolution overlaps the fan-out through the
-    // same bounded pool, so total in-flight upstream calls stay ≤6.
+    // Plan-limit parsing/region resolution overlaps the fan-out through
+    // the server-wide pool, so total in-flight upstream calls across all
+    // accounts stay ≤GLOBAL_SYNC_POOL_LIMIT.
     let meData: any;
     try {
-      meData = (await fetchMe(token)).data;
+      meData = (await fetchMe(token, priority)).data;
     } catch (err: any) {
       console.error('sync-projects me query failed', err);
       return {
@@ -1085,11 +1094,10 @@ async function startServer() {
       };
     }
 
-    const pool = new BoundedPool(SYNC_POOL_LIMIT);
     const workspaceIds = (me.workspaces || []).map((w: any) => w?.id).filter(Boolean);
     const [syncResult, quota] = await Promise.all([
-      fetchProjectsShared(token, workspaceIds, pool),
-      parsePlanLimits(token, me.workspaces?.[0], pool),
+      fetchProjectsShared(token, workspaceIds, priority),
+      parsePlanLimits(token, me.workspaces?.[0], priority),
     ]);
 
     // A failed fetch must not be reported as "no projects" — the client would

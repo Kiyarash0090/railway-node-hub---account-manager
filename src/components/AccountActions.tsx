@@ -291,8 +291,13 @@ export const AccountActionsSheet: React.FC<{
         {
           label: 'مصرف منابع',
           onClick: () => {
+            // Resource usage lives inside the account page; land there
+            // scrolled to that section.
+            try {
+              sessionStorage.setItem('hub-scroll-resources', '1');
+            } catch {}
             setActiveAccountId(acc.id);
-            setActiveTab('metrics');
+            setActiveTab('account');
           },
         },
         {
