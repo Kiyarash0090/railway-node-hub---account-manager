@@ -6,6 +6,8 @@ import {
   Activity,
   Server,
   RefreshCw,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import { useHubData } from '../context/HubContext';
 import { MetricDataPoint, RailwayAccount } from '../types';
@@ -157,7 +159,13 @@ const AreaChart = React.memo<AreaChartProps>(
 /** مصرف منابع, shown only inside the account page and scoped to that
  *  account's services (the standalone metrics section was removed). */
 export const AccountResources: React.FC<{ account: RailwayAccount }> = ({ account }) => {
-  const { serviceHistoryMetrics, serviceMetricsStatus, refreshAccountMetrics } = useHubData();
+  const {
+    serviceHistoryMetrics,
+    serviceMetricsStatus,
+    refreshAccountMetrics,
+    resourcesHidden,
+    setResourcesHidden,
+  } = useHubData();
   const services = useMemo(() => accountServices(account), [account]);
   const [selectedServiceId, setSelectedServiceId] = useState<string>('');
 
@@ -175,8 +183,9 @@ export const AccountResources: React.FC<{ account: RailwayAccount }> = ({ accoun
   // service first, the rest in parallel — instead of waiting for the
   // 60s background poll. Fresh data (<45s) is served from cache.
   useEffect(() => {
+    if (resourcesHidden) return;
     void refreshAccountMetrics(account.id, { priorityServiceId: currentService?.id });
-  }, [account.id, currentService?.id, refreshAccountMetrics]);
+  }, [account.id, currentService?.id, resourcesHidden, refreshAccountMetrics]);
 
   // Charts scale to the data peak, not the plan limit: 180MB used of an
   // 8GB limit (or 0.25% CPU of 8 vCPU) is a flat line on a limit scale,
@@ -208,12 +217,26 @@ export const AccountResources: React.FC<{ account: RailwayAccount }> = ({ accoun
             <BarChart3 className="h-4.5 w-4.5 text-sky-400 shrink-0" />
             <span>مصرف منابع</span>
           </h2>
-          <p className="text-xs text-slate-400 mt-0.5">
-            پایش لحظه‌ای مصرف پردازنده، حافظه رم و ترافیک شبکه سرویس‌های همین اکانت
-          </p>
+          {!resourcesHidden && (
+            <p className="text-xs text-slate-400 mt-0.5">
+              پایش لحظه‌ای مصرف پردازنده، حافظه رم و ترافیک شبکه سرویس‌های همین اکانت
+            </p>
+          )}
         </div>
 
         <div className="w-full sm:w-auto flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setResourcesHidden(!resourcesHidden)}
+            className="btn-glass flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold shrink-0"
+            title={resourcesHidden ? 'نمایش مصرف منابع' : 'مخفی کردن مصرف منابع'}
+            aria-expanded={!resourcesHidden}
+          >
+            {resourcesHidden ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+            {resourcesHidden ? 'نمایش' : 'مخفی کردن'}
+          </button>
+          {!resourcesHidden && (
+          <>
           <button
             type="button"
             onClick={() =>
@@ -241,8 +264,13 @@ export const AccountResources: React.FC<{ account: RailwayAccount }> = ({ accoun
               </option>
             ))}
           </select>
+          </>
+          )}
         </div>
       </div>
+
+      {!resourcesHidden && (
+      <>
 
       {/* Primary Metrics Charts Grid */}
       {currentService && (
@@ -445,6 +473,8 @@ export const AccountResources: React.FC<{ account: RailwayAccount }> = ({ accoun
           </table>
         </div>
       </div>
+      )}
+      </>
       )}
 
     </section>

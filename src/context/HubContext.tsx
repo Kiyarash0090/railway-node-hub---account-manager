@@ -265,6 +265,12 @@ interface HubDataContextType {
     accountId: string,
     opts?: { priorityServiceId?: string; force?: boolean }
   ) => Promise<void>;
+  /** «مصرف منابع» section visibility. Hidden by default on every entry
+   *  into account detail (not persisted); while hidden, NO telemetry is
+   *  fetched at all — immediate fetch, 60s poll and manual refresh are
+   *  all gated in refreshAccountMetrics. */
+  resourcesHidden: boolean;
+  setResourcesHidden: (hidden: boolean) => void;
 
   // Account Actions
   /** Manual sync. Shares an in-flight sync of the same account instead of
@@ -402,6 +408,14 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [serviceMetricsStatus, setServiceMetricsStatus] = useState<
     Record<string, 'loading' | 'ready' | 'error'>
   >({});
+  // Hidden by default; AccountDetail re-hides it on every entry/account
+  // switch, so telemetry only loads when the user explicitly shows it.
+  const [resourcesHidden, setResourcesHiddenState] = useState<boolean>(true);
+  const resourcesHiddenRef = useRef(true);
+  const setResourcesHidden = useCallback((hidden: boolean) => {
+    resourcesHiddenRef.current = hidden;
+    setResourcesHiddenState(hidden);
+  }, []);
 
   // Both selections restore from localStorage so a refresh lands the user back
   // on the account/tab they were on. A stale account id (deleted account) is
@@ -2300,6 +2314,10 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       accountId: string,
       opts?: { priorityServiceId?: string; force?: boolean }
     ): Promise<void> => {
+      // Hidden «مصرف منابع» = zero telemetry calls: every fetch path
+      // (account-open immediate fetch, 60s poll, section effect, manual
+      // refresh button) funnels through here.
+      if (resourcesHiddenRef.current) return;
       const acc = accountsRef.current.find((a) => a.id === accountId);
       if (!acc?.token) return;
       const targets: { acc: RailwayAccount; projectId: string; envId: string; srvId: string }[] =
@@ -2345,11 +2363,13 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   // Immediate fetch when the account on screen changes (and on first load),
-  // then a 60s visibility-gated poll to keep it fresh.
+  // then a 60s visibility-gated poll to keep it fresh. Showing the
+  // resources section re-runs this, so data loads right away; while
+  // hidden, refreshAccountMetrics itself returns without any call.
   useEffect(() => {
-    if (!stateReady || !activeAccountId) return;
+    if (!stateReady || !activeAccountId || resourcesHidden) return;
     void refreshAccountMetrics(activeAccountId);
-  }, [stateReady, activeAccountId, refreshAccountMetrics]);
+  }, [stateReady, activeAccountId, resourcesHidden, refreshAccountMetrics]);
 
   useEffect(() => {
     if (!stateReady) return;
@@ -2552,6 +2572,8 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       serviceHistoryMetrics,
       serviceMetricsStatus,
       refreshAccountMetrics,
+      resourcesHidden,
+      setResourcesHidden,
       syncAccountProjects,
       addAccount,
       updateAccount,
@@ -2591,6 +2613,8 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       serviceHistoryMetrics,
       serviceMetricsStatus,
       refreshAccountMetrics,
+      resourcesHidden,
+      setResourcesHidden,
       syncAccountProjects,
       addAccount,
       updateAccount,

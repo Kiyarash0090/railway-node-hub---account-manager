@@ -19,8 +19,15 @@ import { AccountActionsSheet, renameAccountEverywhere } from './AccountActions';
  *  delete), with the account's services (NodesView) below. With no specific
  *  account selected it is the all-accounts services view. */
 export const AccountDetail: React.FC<{ onOpenDeploy: () => void }> = ({ onOpenDeploy }) => {
-  const { accounts, activeAccount, updateAccount, addLog, sendCustomAlert, serviceHistoryMetrics } =
-    useHubData();
+  const {
+    accounts,
+    activeAccount,
+    updateAccount,
+    addLog,
+    sendCustomAlert,
+    serviceHistoryMetrics,
+    setResourcesHidden,
+  } = useHubData();
   const { setActiveTab } = useHubUI();
   const acc = activeAccount;
 
@@ -32,21 +39,27 @@ export const AccountDetail: React.FC<{ onOpenDeploy: () => void }> = ({ onOpenDe
 
   useBackHandler(editingTags, () => setEditingTags(false));
 
-  // Landed here from the ⋯ «مصرف منابع» item: scroll to that section.
+  // «مصرف منابع» starts hidden on every entry into account detail and
+  // on every account switch (no telemetry calls until shown). Only the
+  // ⋯ «مصرف منابع» item lands here with it shown + scrolled to.
   useEffect(() => {
     let flag: string | null = null;
     try {
       flag = sessionStorage.getItem('hub-scroll-resources');
       if (flag) sessionStorage.removeItem('hub-scroll-resources');
     } catch {}
-    if (!flag) return;
+    if (!flag) {
+      setResourcesHidden(true);
+      return;
+    }
+    setResourcesHidden(false);
     const t = window.setTimeout(() => {
       document
         .getElementById('account-resources')
         ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }, 80);
     return () => window.clearTimeout(t);
-  }, [acc?.id]);
+  }, [acc?.id, setResourcesHidden]);
 
   const services = useMemo(() => (acc ? accountServices(acc) : []), [acc]);
 

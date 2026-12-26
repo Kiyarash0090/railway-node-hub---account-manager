@@ -1,3 +1,19 @@
+# Railway Node Hub — Resource usage hidden by default
+
+- The «مصرف منابع» section in account detail now starts hidden on
+  every entry (and every account switch), collapsed to its header
+  row with a «نمایش» button; «مخفی کردن» collapses it again. The
+  choice is deliberately not persisted.
+- While hidden, no telemetry is fetched at all: the account-open
+  immediate fetch, the 60s poll, the section effect and the manual
+  refresh button all funnel through `refreshAccountMetrics`, which
+  returns immediately while hidden. Showing the section fetches
+  right away and resumes the poll.
+- The detail ⋯ «مصرف منابع» item unhides the section and scrolls
+  to it for that visit.
+
+---
+
 # Railway Node Hub — Telegram backup without the bot enabled
 
 - Sending a backup to Telegram (and restoring from it) is a one-shot

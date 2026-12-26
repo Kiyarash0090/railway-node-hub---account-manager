@@ -142,8 +142,14 @@ export const AccountActionsSheet: React.FC<{
   onClose: () => void;
   onRenameInline?: () => void;
 }> = ({ acc, onClose, onRenameInline }) => {
-  const { deleteAccount, refreshAccountBalances, updateAccount, addLog, sendCustomAlert } =
-    useHubData();
+  const {
+    deleteAccount,
+    refreshAccountBalances,
+    updateAccount,
+    addLog,
+    sendCustomAlert,
+    setResourcesHidden,
+  } = useHubData();
   const { setActiveAccountId, setActiveTab } = useHubUI();
 
   const [copied, setCopied] = useState(false);
@@ -339,7 +345,8 @@ export const AccountActionsSheet: React.FC<{
           label: 'مصرف منابع',
           onClick: () => {
             // Resource usage lives inside the account page; land there
-            // scrolled to that section.
+            // scrolled to that section, unhidden for this visit.
+            setResourcesHidden(false);
             try {
               sessionStorage.setItem('hub-scroll-resources', '1');
             } catch {}
