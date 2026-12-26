@@ -15,7 +15,8 @@
 // account token is stored AES-GCM encrypted, like account tokens.
 
 import {
-  adminChatIdsFor, botEnabled, botToken, getBotConfig, isAdminChat, saveBotConfig,
+  adminChatIdsFor, botEnabled, botToken, getBotConfig, getSetting, isAdminChat,
+  saveBotConfig, setSettingStmt,
   type BotConfig, type BotPlatform, type ConfigEnv,
 } from './config.ts';
 import {
@@ -1167,31 +1168,26 @@ export async function ensureBaleWebhook(
     try {
       info = await botApi<any>('bale', cfg.baleBotToken, 'getWebhookInfo', {}, opts);
     } catch { /* fall through and (re)register */ }
-    const pending = typeof info?.pending_update_count === 'number'
-      ? info.pending_update_count : 0;
-    const lastError = typeof info?.last_error_message === 'string'
-      ? info.last_error_message : '';
     let registered = false;
-    // Re-register when the URL is wrong/missing, and also when Bale
-    // reports a delivery error or a stuck pending queue even though
-    // the URL matches: a fresh setWebhook flushes delivery again.
-    if (info?.url !== url || lastError || pending > 0) {
-      // A stuck pending queue / delivery error means Bale's delivery
-      // state is wedged (observed live: one 401 at first registration,
-      // then deliveries minutes apart with pending growing). A plain
-      // setWebhook to the same URL does not reset it; delete first.
-      if (info?.url === url && (lastError || pending > 0)) {
-        await botApi('bale', cfg.baleBotToken, 'deleteWebhook', {}, opts)
-          .catch(() => undefined);
+    // Re-register ONLY when the URL is wrong/missing. A pending queue
+    // or a delivery error with the correct URL is handled by the cron
+    // drain; delete+set churn on every enable/check wedges Bale's
+    // delivery further (observed live 2026-12-26: instant replies
+    // stopped after repeated re-registrations, queue grew, and only
+    // the minute drain answered).
+    if (info?.url !== url) {
+      // We had a healthy registration and now it is gone/changed:
+      // another instance with the same token (e.g. the Railway
+      // version's polling bot) deleted or replaced it. Record it so
+      // the fight is visible in Settings instead of silent silence.
+      if (cfg.cfBaleWebhookOk && cfg.cfBaleWebhookCheckedAt) {
+        await recordBaleWebhookConflict(env).catch(() => undefined);
       }
-      // Only `url` is documented for Bale setWebhook; send nothing else.
-      await botApi('bale', cfg.baleBotToken, 'setWebhook', { url }, opts);
+      const reg = await registerBaleWebhook(cfg, url, opts);
+      if (!reg.ok) throw Object.assign(
+        new Error(reg.error || 'وب‌هوک بله ثبت نشد'), { fa: true });
       registered = true;
-      info = await botApi<any>('bale', cfg.baleBotToken, 'getWebhookInfo', {}, opts)
-        .catch(() => null);
-      if (info && info.url !== url) {
-        throw new Error('وب‌هوک بله ثبت نشد');
-      }
+      info = reg.info;
     }
     cfg.cfBaleWebhookCheckedAt = now;
     cfg.cfBaleWebhookOk = true;
@@ -1205,73 +1201,176 @@ export async function ensureBaleWebhook(
       pendingUpdateCount: cfg.cfBaleWebhookPending,
     };
   } catch (e) {
+    const message = (e as { fa?: boolean })?.fa && e instanceof Error
+      ? e.message : botErrorFa(e, 'bale');
     cfg.cfBaleWebhookCheckedAt = now;
     cfg.cfBaleWebhookOk = false;
-    cfg.cfBaleWebhookLastError = botErrorFa(e, 'bale');
+    cfg.cfBaleWebhookLastError = message;
     await saveBotConfig(env, cfg).catch(() => undefined);
-    return { ok: false, registered: false, error: botErrorFa(e, 'bale') };
+    return { ok: false, registered: false, error: message };
   }
 }
 
+// Webhook health markers live in their own settings rows, not the
+// encrypted config blob: the blob is rewritten whole by several
+// writers (cron, settings, enable), and a stale snapshot must never
+// resurrect an old gate/health state.
+const BALE_HEALTH_KEYS = {
+  conflictAt: 'bale_webhook_conflict_at',
+  conflictCount: 'bale_webhook_conflict_count',
+  lastWebhookAt: 'bale_last_webhook_at',
+  lastDrainAt: 'bale_last_drain_at',
+} as const;
+
+async function recordBaleWebhookConflict(env: ConfigEnv): Promise<void> {
+  const prev = Number(await getSetting(env, BALE_HEALTH_KEYS.conflictCount)) || 0;
+  await env.DB.batch([
+    setSettingStmt(env, BALE_HEALTH_KEYS.conflictAt, String(Date.now())),
+    setSettingStmt(env, BALE_HEALTH_KEYS.conflictCount, String(prev + 1)),
+  ]);
+}
+
+export async function markBaleWebhookDelivery(env: ConfigEnv): Promise<void> {
+  await setSettingStmt(env, BALE_HEALTH_KEYS.lastWebhookAt,
+    String(Date.now())).run().catch(() => undefined);
+}
+
+export interface BaleWebhookHealth {
+  conflictAt: number | null;
+  conflictCount: number;
+  lastWebhookAt: number | null;
+  lastDrainAt: number | null;
+}
+
+export async function getBaleWebhookHealth(
+  env: ConfigEnv,
+): Promise<BaleWebhookHealth> {
+  const num = async (key: string) => {
+    const v = Number(await getSetting(env, key).catch(() => null)) || 0;
+    return v > 0 ? v : null;
+  };
+  return {
+    conflictAt: await num(BALE_HEALTH_KEYS.conflictAt),
+    conflictCount: (await num(BALE_HEALTH_KEYS.conflictCount)) || 0,
+    lastWebhookAt: await num(BALE_HEALTH_KEYS.lastWebhookAt),
+    lastDrainAt: await num(BALE_HEALTH_KEYS.lastDrainAt),
+  };
+}
+
+/** setWebhook + verify via getWebhookInfo, one retry. Never swallows
+ *  a failed registration: callers record it visibly. Only `url` is
+ *  documented for Bale setWebhook; send nothing else. */
+async function registerBaleWebhook(
+  cfg: BotConfig, url: string,
+  opts: { fetchFn?: FetchFn; counter?: BotCallCounter },
+): Promise<{ ok: boolean; info: any; error?: string }> {
+  let lastError = '';
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      await botApi('bale', cfg.baleBotToken, 'setWebhook', { url }, opts);
+      const info = await botApi<any>('bale', cfg.baleBotToken,
+        'getWebhookInfo', {}, opts).catch(() => null);
+      if (!info || info.url === url) return { ok: true, info };
+      lastError = 'وب‌هوک بله ثبت نشد';
+    } catch (e) {
+      lastError = botErrorFa(e, 'bale');
+    }
+  }
+  return { ok: false, info: null, error: lastError };
+}
+
 /** Hybrid delivery safety net, run from the minute cron.
- *  Bale's webhook delivery can wedge (observed live 2026-12-26: after
- *  one 401 at first registration, deliveries arrived minutes apart
- *  while pending_update_count kept growing, and delete+setWebhook did
- *  not flush it). So: check getWebhookInfo every cron; when updates
- *  are pending, briefly delete the webhook, drain the queue with
- *  getUpdates (dedup makes redelivery harmless), process them, and
- *  re-register the webhook. Webhook stays the instant path; this
- *  bounds worst-case reply delay to ~1 minute. */
+ *  Every run asks Bale for getWebhookInfo and compares the URL:
+ *  - URL missing/changed (another instance with the same token
+ *    deleted/replaced it): record a visible conflict, drain any
+ *    queued updates, re-register immediately.
+ *  - URL correct but updates pending (Bale delivery wedged, observed
+ *    live 2026-12-26): briefly delete the webhook, drain the queue
+ *    with getUpdates (dedup makes redelivery harmless), process,
+ *    re-register and verify. Webhook stays the instant path; this
+ *    bounds worst-case reply delay to ~1 minute. */
 export async function drainBalePending(
   env: ConfigEnv, cfg: BotConfig, origin: string,
   deps: BotDeps,
-): Promise<{ pending: number; processed: number; error?: string }> {
+): Promise<{ pending: number; processed: number; conflict?: boolean; error?: string }> {
   const opts = { fetchFn: deps.fetchFn, counter: deps.counter };
   const ensured = await ensureBaleWebhook(env, cfg, origin, deps);
   if (!ensured.ok) return { pending: 0, processed: 0, error: ensured.error };
-  // ensure() skips its check for 5min when healthy; pending state can
-  // wedge inside that window, so always ask Bale directly here.
+  // ensure() skips its check for 5min when healthy; registration can
+  // be deleted and delivery can wedge inside that window, so always
+  // ask Bale directly here — this is the every-minute check.
   let info: any = null;
   try {
     info = await botApi<any>('bale', cfg.baleBotToken, 'getWebhookInfo', {}, opts);
   } catch (e) {
     return { pending: 0, processed: 0, error: botErrorFa(e, 'bale') };
   }
+  const url = baleWebhookUrl(origin || cfg.cfPanelOrigin, cfg.cfBaleWebhookSecret);
   const pending = typeof info?.pending_update_count === 'number'
     ? info.pending_update_count : 0;
+  const conflict = info?.url !== url;
   cfg.cfBaleWebhookPending = pending;
   cfg.cfBaleWebhookLastError = typeof info?.last_error_message === 'string'
     ? info.last_error_message.slice(0, 200) : '';
-  if (!pending) {
+  if (!pending && !conflict) {
+    cfg.cfBaleWebhookCheckedAt = Date.now();
+    cfg.cfBaleWebhookOk = true;
     await saveBotConfig(env, cfg).catch(() => undefined);
     return { pending: 0, processed: 0 };
   }
-  const url = baleWebhookUrl(origin || cfg.cfPanelOrigin, cfg.cfBaleWebhookSecret);
+  if (conflict) {
+    await recordBaleWebhookConflict(env).catch(() => undefined);
+    console.log('bale webhook conflict: registration missing/changed, re-registering');
+  }
   let processed = 0;
+  let registerError = '';
   try {
-    await botApi('bale', cfg.baleBotToken, 'deleteWebhook', {}, opts)
-      .catch(() => undefined);
-    const updates = await botApi<any[]>('bale', cfg.baleBotToken,
-      'getUpdates', { limit: 100, timeout: 0 }, opts).catch(() => []);
-    const list = Array.isArray(updates) ? updates.slice(0, 5) : [];
-    let maxId = 0;
-    for (const u of list) {
-      maxId = Math.max(maxId, Number(u?.update_id) || 0);
-      if (await handleBaleWebhookUpdate(env, cfg, u, deps)) processed++;
-    }
-    if (maxId) {
-      // Confirm consumption so Bale drops them from the queue.
-      await botApi('bale', cfg.baleBotToken, 'getUpdates',
-        { offset: maxId + 1, limit: 1, timeout: 0 }, opts).catch(() => undefined);
+    if (pending > 0) {
+      await botApi('bale', cfg.baleBotToken, 'deleteWebhook', {}, opts)
+        .catch(() => undefined);
+      let updates = await botApi<any[]>('bale', cfg.baleBotToken,
+        'getUpdates', { limit: 100, timeout: 0 }, opts).catch(() => []);
+      if (!Array.isArray(updates) || !updates.length) {
+        // Bale may need a beat after deleteWebhook before the queue
+        // is readable via getUpdates (observed pending>0, empty list).
+        await new Promise((r) => setTimeout(r, 1200));
+        updates = await botApi<any[]>('bale', cfg.baleBotToken,
+          'getUpdates', { limit: 100, timeout: 0 }, opts).catch(() => []);
+      }
+      const list = Array.isArray(updates) ? updates.slice(0, 5) : [];
+      let maxId = 0;
+      for (const u of list) {
+        maxId = Math.max(maxId, Number(u?.update_id) || 0);
+        if (await handleBaleWebhookUpdate(env, cfg, u, deps)) processed++;
+      }
+      if (maxId) {
+        // Confirm consumption so Bale drops them from the queue.
+        await botApi('bale', cfg.baleBotToken, 'getUpdates',
+          { offset: maxId + 1, limit: 1, timeout: 0 }, opts).catch(() => undefined);
+      }
+      await setSettingStmt(env, BALE_HEALTH_KEYS.lastDrainAt,
+        String(Date.now())).run().catch(() => undefined);
     }
   } finally {
-    await botApi('bale', cfg.baleBotToken, 'setWebhook', { url }, opts)
-      .catch(() => undefined);
+    const reg = await registerBaleWebhook(cfg, url, opts);
     cfg.cfBaleWebhookCheckedAt = Date.now();
-    cfg.cfBaleWebhookPending = Math.max(0, pending - processed);
+    cfg.cfBaleWebhookOk = reg.ok;
+    cfg.cfBaleWebhookPending = typeof reg.info?.pending_update_count === 'number'
+      ? reg.info.pending_update_count
+      : Math.max(0, pending - processed);
+    if (!reg.ok) {
+      registerError = reg.error || 'وب‌هوک بله ثبت نشد';
+      cfg.cfBaleWebhookLastError = registerError.slice(0, 200);
+      // Retry registration next cron instead of trusting the skip.
+      cfg.cfBaleWebhookCheckedAt = 0;
+    }
     await saveBotConfig(env, cfg).catch(() => undefined);
   }
-  return { pending, processed };
+  return {
+    pending, processed,
+    ...(conflict ? { conflict: true } : {}),
+    ...(registerError ? { error: registerError } : {}),
+  };
 }
 
 /** Best-effort webhook removal (disable / token change / restore). */

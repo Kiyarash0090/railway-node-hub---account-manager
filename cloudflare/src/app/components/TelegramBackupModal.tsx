@@ -59,7 +59,7 @@ export const TelegramBackupModal: React.FC<TelegramBackupModalProps> = ({ isOpen
   const [pendingFile, setPendingFile] = useState<{ name: string; data: unknown } | null>(null);
   const [restored, setRestored] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [botStatus, setBotStatus] = useState<{ configured: boolean; enabled: boolean; monitorEnabled: boolean; notificationsEnabled: boolean } | null>(null);
+  const [botStatus, setBotStatus] = useState<Awaited<ReturnType<typeof getBotStatus>> | null>(null);
   const [botEnabled, setBotEnabled] = useState(false);
   const [telegramEnabled, setTelegramEnabled] = useState(true);
   const [baleEnabled, setBaleEnabled] = useState(true);
@@ -444,6 +444,28 @@ export const TelegramBackupModal: React.FC<TelegramBackupModalProps> = ({ isOpen
             <p className="text-[10px] text-slate-500">
               توکن از @BotFather_bale و شناسه چت را با دستور /getid یا ابزار مشابه بگیرید.
             </p>
+            {botStatus?.bale.enabled && botStatus.bale.conflictAt
+              && Date.now() - botStatus.bale.conflictAt < 24 * 3600_000 && (
+              <p className="rounded-xl border border-rose-400/30 bg-rose-500/[0.07] px-2.5 py-1.5 text-[11px] leading-relaxed text-rose-200">
+                وب‌هوک بله توسط نمونه دیگری حذف/جایگزین شده بود
+                ({new Date(botStatus.bale.conflictAt).toLocaleString('fa-IR')}
+                {botStatus.bale.conflictCount > 1
+                  ? `، ${botStatus.bale.conflictCount} بار` : ''})
+                و خودکار دوباره ثبت شد. برای جواب فوری پایدار، ربات بله نسخه
+                Railway را خاموش کن یا توکن جدا بده.
+              </p>
+            )}
+            {botStatus?.bale.enabled && (
+              <p className="text-[10px] text-slate-500">
+                وضعیت وب‌هوک: {botStatus.bale.webhookOk ? 'ثبت‌شده' : 'نامشخص/خطا'}
+                {botStatus.bale.webhookPending > 0
+                  ? ` · ${botStatus.bale.webhookPending} پیام در صف` : ''}
+                {botStatus.bale.lastWebhookAt
+                  ? ` · آخرین تحویل فوری: ${new Date(botStatus.bale.lastWebhookAt).toLocaleTimeString('fa-IR')}` : ''}
+                {botStatus.bale.lastDrainAt
+                  ? ` · آخرین تخلیه کرون: ${new Date(botStatus.bale.lastDrainAt).toLocaleTimeString('fa-IR')}` : ''}
+              </p>
+            )}
           </div>
 
           {/* Save Settings */}

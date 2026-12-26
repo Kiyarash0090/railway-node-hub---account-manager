@@ -20,7 +20,8 @@ import {
 import { botApi, botErrorFa, downloadBotFile, sendDocument } from './botapi.ts';
 import {
   handleBotUpdate, ensureBaleWebhook, deleteBaleWebhook, drainBalePending,
-  handleBaleWebhookUpdate, resetBaleUpdateClaim, pruneBaleSeen, type BotDeps,
+  handleBaleWebhookUpdate, resetBaleUpdateClaim, pruneBaleSeen,
+  getBaleWebhookHealth, markBaleWebhookDelivery, type BotDeps,
 } from './bot.ts';
 import { runMonitor, drainNotificationQueue } from './monitor.ts';
 import { forwardSourceUpload, UploadError } from './sourceUpload.ts';
@@ -663,15 +664,26 @@ async function handleBotSettingsGet(req: Request, env: Env): Promise<Response> {
     cfg.cfPanelOrigin = origin;
     await saveBotConfig(env, cfg).catch(() => undefined);
   }
+  const baleHealth = await getBaleWebhookHealth(env).catch(() => null);
   const [alertCount, queueCount] = await Promise.all([
     env.DB.prepare('SELECT COUNT(*) AS c FROM alerts').first<{ c: number }>()
       .catch(() => ({ c: 0 })),
     env.DB.prepare('SELECT COUNT(*) AS c FROM notification_queue').first<{ c: number }>()
       .catch(() => ({ c: 0 })),
   ]);
+  const status = botStatus(cfg);
   return json({
     config: maskedBotConfig(cfg),
-    status: botStatus(cfg),
+    status: {
+      ...status,
+      bale: {
+        ...status.bale,
+        webhookOk: cfg.cfBaleWebhookOk,
+        webhookPending: cfg.cfBaleWebhookPending,
+        webhookLastError: cfg.cfBaleWebhookLastError || '',
+        ...(baleHealth || {}),
+      },
+    },
     alerts: alertCount?.c ?? 0,
     queuedNotifications: queueCount?.c ?? 0,
   });
@@ -842,7 +854,8 @@ async function handleBaleWebhook(
   if (update) {
     // Ack fast; dedup claim + command routing run in waitUntil.
     const updateId = Number(update?.update_id) || 0;
-    ctx.waitUntil(handleBaleWebhookUpdate(env, cfg, update, botDeps(env))
+    ctx.waitUntil(markBaleWebhookDelivery(env)
+      .then(() => handleBaleWebhookUpdate(env, cfg, update, botDeps(env)))
       .then((processed) => console.log('bale webhook update',
         JSON.stringify({ updateId, processed })))
       .catch((e) => console.error('bale webhook failed',
@@ -955,7 +968,7 @@ export default {
     if (!path.startsWith('/api/')) return env.ASSETS.fetch(req);
     try {
       if (path === '/api/health') {
-        return json({ ok: true, version: 'v14-bale-webhook-fix', configured: configured(env) });
+        return json({ ok: true, version: 'v15-bale-webhook-guard', configured: configured(env) });
       }
       if (!configured(env)) return err('سرور هنوز کامل پیکربندی نشده است (سکرت‌ها تنظیم نشده‌اند)', 503);
 
@@ -1139,9 +1152,9 @@ export default {
         // webhook registration.
         const bale = await drainBalePending(env, baleCfg,
           baleCfg.cfPanelOrigin, botDeps(env)).catch((e) => ({
-            pending: 0, processed: 0, error: String(e),
+            pending: 0, processed: 0, conflict: false, error: String(e),
           }));
-        if (bale.pending || bale.error) {
+        if (bale.pending || bale.error || bale.conflict) {
           console.log('cron bale drain', JSON.stringify(bale));
         }
       }

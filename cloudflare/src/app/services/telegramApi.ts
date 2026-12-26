@@ -54,19 +54,42 @@ export interface BotSettings {
   cfAutoStopEnabled?: boolean;
 }
 
+export interface BaleWebhookHealth {
+  enabled: boolean;
+  webhookOk: boolean;
+  webhookPending: number;
+  webhookLastError: string;
+  conflictAt: number | null;
+  conflictCount: number;
+  lastWebhookAt: number | null;
+  lastDrainAt: number | null;
+}
+
 export async function getBotStatus(): Promise<{
   configured: boolean;
   enabled: boolean;
   monitorEnabled: boolean;
   notificationsEnabled: boolean;
+  bale: BaleWebhookHealth;
 }> {
   const data = await jsonFetch('/api/bot/settings');
   const s = data?.status || {};
+  const b = s.bale || {};
   return {
     configured: Boolean(s.telegram?.configured || s.bale?.configured),
     enabled: Boolean(s.telegram?.enabled || s.bale?.enabled),
     monitorEnabled: Boolean(s.monitor?.enabled),
     notificationsEnabled: Boolean(s.notificationsEnabled),
+    bale: {
+      enabled: Boolean(b.enabled),
+      webhookOk: Boolean(b.webhookOk),
+      webhookPending: Number(b.webhookPending) || 0,
+      webhookLastError: String(b.webhookLastError || ''),
+      conflictAt: b.conflictAt ? Number(b.conflictAt) : null,
+      conflictCount: Number(b.conflictCount) || 0,
+      lastWebhookAt: b.lastWebhookAt ? Number(b.lastWebhookAt) : null,
+      lastDrainAt: b.lastDrainAt ? Number(b.lastDrainAt) : null,
+    },
   };
 }
 
