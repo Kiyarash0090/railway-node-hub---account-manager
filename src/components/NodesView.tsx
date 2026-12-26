@@ -2012,7 +2012,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy, embedded = f
       {/* Projects Ribbon Bar */}
       <SlidingPill
         activeKey={selectedProjectId}
-        pillClassName="rounded-xl bg-slate-100"
+        pillClassName="rounded-xl bg-gradient-to-br from-[#d2f0a5] to-[#96c855] shadow-[inset_0_1px_0_rgba(255,255,255,0.7)]"
         className="flex items-center gap-2 overflow-x-auto pb-1 max-w-full no-scrollbar"
       >
         <span className="text-xs font-semibold text-slate-400 shrink-0">پروژه‌ها:</span>
@@ -2025,18 +2025,18 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy, embedded = f
               onClick={() => setSelectedProjectId(proj.id)}
               className={`relative rounded-xl px-3 py-1.5 text-xs shrink-0 transition flex items-center gap-1.5 border btn-press ${
                 isSelected
-                  ? 'border-transparent text-slate-950 font-bold'
+                  ? 'border-transparent text-[#16210a] font-bold'
                   : 'bg-white/[0.03] border-white/[0.1] text-slate-300 hover:border-white/25 hover:text-white font-medium'
               }`}
             >
               <span className="relative z-10">{proj.name}</span>
-              <span className={`relative z-10 text-[10px] ${isSelected ? 'text-slate-600' : 'text-slate-500'}`}>
+              <span className={`relative z-10 text-[10px] ${isSelected ? 'text-[#3d5216]/80' : 'text-slate-500'}`}>
                 · ریلوی
               </span>
               {proj.volumes && proj.volumes.length > 0 && (
                 <span
                   className={`relative z-10 flex items-center gap-0.5 text-[10px] font-mono tabular-nums ${
-                    isSelected ? 'text-slate-700' : 'text-slate-300'
+                    isSelected ? 'text-[#3d5216]/80' : 'text-slate-300'
                   }`}
                   title={`Volume ها: ${proj.volumes.map((v) => v.name).join('، ')}`}
                 >
@@ -2044,7 +2044,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy, embedded = f
                   {proj.volumes.length}
                 </span>
               )}
-              <span className={`relative z-10 text-[10px] font-mono tabular-nums ${isSelected ? 'text-slate-600' : 'text-slate-400'}`}>
+              <span className={`relative z-10 text-[10px] font-mono tabular-nums ${isSelected ? 'text-[#3d5216]/80' : 'text-slate-400'}`}>
                 ({proj.services?.length || 0})
               </span>
             </button>

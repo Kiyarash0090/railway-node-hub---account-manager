@@ -118,7 +118,7 @@ export const AccountsManager: React.FC<{ onOpenDeploy: () => void }> = () => {
   const [addFormMounted, addFormExiting] = useDelayedUnmount(isAdding, 200);
 
   return (
-    <div className="stagger-in space-y-4 pb-24 lg:pb-10">
+    <div className="stagger-in space-y-4 pb-32 lg:pb-10">
       <div className="flex flex-wrap items-center gap-2 px-1">
         <h1 className="text-[21px] font-extrabold text-slate-50">اکانت‌ها</h1>
         <span className="text-[12px] text-slate-300/70 tabular-nums">{accounts.length} اکانت</span>

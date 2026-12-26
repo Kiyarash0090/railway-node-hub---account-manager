@@ -119,7 +119,7 @@ export const HomeView: React.FC<{ onOpenAddAccount: () => void }> = ({ onOpenAdd
 
   if (accounts.length === 0) {
     return (
-      <div className="stagger-in pb-24 lg:pb-10">
+      <div className="stagger-in pb-32 lg:pb-10">
         <div className="glass rounded-[28px] p-8 text-center sm:p-12">
           <div className="mx-auto mb-5 flex h-14 w-14 items-center justify-center rounded-2xl bg-sky-500/12 text-sky-400">
             <Server className="h-7 w-7" />
@@ -158,7 +158,7 @@ export const HomeView: React.FC<{ onOpenAddAccount: () => void }> = ({ onOpenAdd
   }
 
   return (
-    <div className="stagger-in space-y-5 pb-24 lg:pb-10">
+    <div className="stagger-in space-y-5 pb-32 lg:pb-10">
       {/* Hero: total credit */}
       <section className="glass rounded-[28px] p-5 sm:p-6">
         <div className="text-[12px] text-slate-300/75">مجموع اعتبار باقی‌مانده</div>

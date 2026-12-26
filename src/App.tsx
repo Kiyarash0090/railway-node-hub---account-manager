@@ -110,7 +110,9 @@ const AppContent: React.FC = () => {
       {/* Animated aurora glows behind the glass (one blurred layer) */}
       <div className="aurora-bg" aria-hidden="true" />
 
-      <div className="relative z-10 flex min-h-screen">
+      {/* No z-index here: a stacking context on this wrapper traps fixed
+          sheets/modals (z-1200+) under the mobile capsule nav (z-50). */}
+      <div className="relative flex min-h-screen">
         <Sidebar />
 
         <div className="flex min-w-0 flex-1 flex-col">

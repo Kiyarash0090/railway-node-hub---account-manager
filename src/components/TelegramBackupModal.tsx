@@ -252,7 +252,7 @@ export const TelegramBackupModal: React.FC<TelegramBackupModalProps> = ({ isOpen
 
   return (
     <div
-      className="fixed inset-0 z-[2000] flex items-end sm:items-center justify-center p-0 sm:p-6 bg-black/45 modal-backdrop-anim"
+      className="fixed inset-0 z-[2000] flex items-end sm:items-center justify-center p-0 sm:p-6 bg-black/65 backdrop-blur-[3px] modal-backdrop-anim"
       onClick={onClose}
     >
       <div

@@ -114,7 +114,7 @@ export const ActionSheet: React.FC<{
 
   return (
     <div className="fixed inset-0 z-[1200] flex items-end sm:items-center justify-center" role="dialog" aria-modal="true">
-      <div className="absolute inset-0 bg-black/50 backdrop-blur-[3px] sheet-scrim-anim" onClick={onClose} />
+      <div className="absolute inset-0 bg-black/65 backdrop-blur-[4px] sheet-scrim-anim" onClick={onClose} />
       <div className="relative w-full sm:w-[380px] max-w-full rounded-t-[30px] sm:rounded-[26px] glass-modal p-3 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-3 sheet-anim">
         <div className="mx-auto mb-2 h-[5px] w-[42px] rounded-full bg-white/35 sm:hidden" aria-hidden="true" />
         {title && (

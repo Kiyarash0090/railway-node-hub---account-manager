@@ -102,7 +102,7 @@ export const AccountMenuModal: React.FC<AccountMenuModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-[2000] flex items-end sm:items-center justify-center bg-black/45 p-0 sm:p-4 modal-backdrop-anim" dir="rtl">
+    <div className="fixed inset-0 z-[2000] flex items-end sm:items-center justify-center bg-black/65 backdrop-blur-[3px] p-0 sm:p-4 modal-backdrop-anim" dir="rtl">
       {/* Backdrop click to close */}
       <div className="fixed inset-0" onClick={resetForm} />
 

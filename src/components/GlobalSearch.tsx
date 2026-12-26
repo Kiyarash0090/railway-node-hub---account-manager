@@ -84,7 +84,7 @@ export const GlobalSearch: React.FC<{ open: boolean; onClose: () => void }> = ({
 
   return (
     <div className="fixed inset-0 z-[1300] flex items-start justify-center px-3 pt-[max(4.5rem,env(safe-area-inset-top))] sm:pt-[12vh]" role="dialog" aria-modal="true">
-      <div className="absolute inset-0 bg-black/50 backdrop-blur-[3px] sheet-scrim-anim" onClick={onClose} />
+      <div className="absolute inset-0 bg-black/65 backdrop-blur-[4px] sheet-scrim-anim" onClick={onClose} />
       <div className="relative w-full max-w-lg rounded-[26px] glass-modal p-3 modal-content-anim">
         <div className="flex items-center gap-2.5 rounded-2xl bg-white/[0.06] px-3.5 py-1">
           <Search className="h-4 w-4 shrink-0 text-slate-400" />

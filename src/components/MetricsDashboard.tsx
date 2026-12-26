@@ -144,7 +144,7 @@ export const MetricsDashboard: React.FC = () => {
   );
 
   return (
-    <div className="stagger-in space-y-4 pb-24 lg:pb-10 w-full max-w-full overflow-hidden">
+    <div className="stagger-in space-y-4 pb-32 lg:pb-10 w-full max-w-full overflow-hidden">
 
       {/* Header & Controls */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">

@@ -47,7 +47,7 @@ export const SettingsView: React.FC = () => {
   useBackHandler(isAccountMenuOpen, () => setIsAccountMenuOpen(false));
 
   return (
-    <div className="stagger-in mx-auto w-full max-w-2xl space-y-3 pb-24 lg:pb-10">
+    <div className="stagger-in mx-auto w-full max-w-3xl space-y-3 pb-32 lg:pb-10">
       <h1 className="px-1 pb-1 text-[21px] font-extrabold text-slate-50">تنظیمات</h1>
 
       <Row

@@ -975,7 +975,7 @@ const DeployModalInner: React.FC<DeployModalProps> = ({ isOpen, onClose }) => {
 
   return (
     <div
-      className="fixed inset-0 z-[2000] flex items-end sm:items-center justify-center p-0 sm:p-6 bg-black/45 modal-backdrop-anim"
+      className="fixed inset-0 z-[2000] flex items-end sm:items-center justify-center p-0 sm:p-6 bg-black/65 backdrop-blur-[3px] modal-backdrop-anim"
       onClick={onClose}
     >
       <div
@@ -1093,7 +1093,7 @@ const DeployModalInner: React.FC<DeployModalProps> = ({ isOpen, onClose }) => {
               </label>
               <SlidingPill
                 activeKey={activeDeployTab}
-                pillClassName="rounded-xl bg-slate-100"
+                pillClassName="rounded-xl bg-gradient-to-br from-[#d2f0a5] to-[#96c855] shadow-[inset_0_1px_0_rgba(255,255,255,0.7)]"
                 className="glass-well grid grid-cols-2 sm:grid-cols-3 gap-1.5 rounded-2xl p-1.5"
               >
                 {[
@@ -1451,7 +1451,7 @@ const DeployModalInner: React.FC<DeployModalProps> = ({ isOpen, onClose }) => {
                         }}
                         className={`rounded-md px-2 py-0.5 text-[10px] font-semibold border transition ${
                           dockerfileApplied
-                            ? 'border-slate-100 bg-slate-100 text-slate-950'
+                            ? 'border-transparent bg-gradient-to-br from-[#d2f0a5] to-[#96c855] text-[#16210a]'
                             : 'border-white/[0.15] bg-white/[0.06] text-slate-200'
                         }`}
                       >

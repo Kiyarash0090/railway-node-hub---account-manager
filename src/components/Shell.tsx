@@ -77,7 +77,7 @@ export const Sidebar: React.FC = () => {
 
   return (
     <aside className="sticky top-0 z-40 hidden h-screen w-[232px] shrink-0 flex-col px-3.5 py-5 lg:flex">
-      <div className="surface-bar absolute inset-0 -z-10 rounded-none" aria-hidden="true" />
+      <div className="surface-bar absolute inset-0 -z-10 rounded-none border-l border-white/[0.09]" aria-hidden="true" />
       <button
         type="button"
         onClick={() => setActiveTab('home')}
@@ -260,11 +260,11 @@ export const Topbar: React.FC<TopbarProps> = ({ onOpenAddAccount, onOpenDeploy, 
             {dropdownMounted && (
               <>
                 <div
-                  className={`fixed inset-0 z-[1050] bg-black/45 ${dropdownExiting ? 'fade-out-anim' : 'fade-in-anim'}`}
+                  className={`fixed inset-0 z-[1050] bg-black/60 backdrop-blur-[2px] ${dropdownExiting ? 'fade-out-anim' : 'fade-in-anim'}`}
                   onClick={() => setAccountDropdownOpen(false)}
                 />
                 <div
-                  className={`fixed inset-x-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] sm:bottom-auto sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-2.5 w-auto sm:w-96 max-w-full sm:max-w-[calc(100vw-2rem)] rounded-[26px] glass-modal p-3.5 z-[1060] max-h-[82vh] flex flex-col ${dropdownExiting ? 'dropdown-exit-anim' : 'dropdown-anim'}`}
+                  className={`fixed inset-x-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] sm:bottom-auto sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-2.5 w-auto sm:w-80 max-w-full sm:max-w-[calc(100vw-2rem)] rounded-[26px] glass-modal p-3.5 z-[1060] max-h-[82vh] flex flex-col ${dropdownExiting ? 'dropdown-exit-anim' : 'dropdown-anim'}`}
                   onClick={(e) => e.stopPropagation()}
                 >
                   <div className="mx-auto mb-1 h-[5px] w-[42px] rounded-full bg-white/35 sm:hidden" aria-hidden="true" />
@@ -344,7 +344,7 @@ export const Topbar: React.FC<TopbarProps> = ({ onOpenAddAccount, onOpenDeploy, 
 
                   <div className="my-1 border-t border-white/[0.07]" />
 
-                  <div className="max-h-[50vh] sm:max-h-64 overflow-y-auto space-y-1 pr-0.5 flex-1">
+                  <div className="max-h-[50vh] sm:max-h-56 overflow-y-auto space-y-1 pr-0.5 flex-1">
                     {filteredDropdownAccounts.length === 0 ? (
                       <div className="py-4 text-center text-xs text-slate-500">
                         اکانتی با این مشخصات یافت نشد
@@ -437,11 +437,11 @@ export const Topbar: React.FC<TopbarProps> = ({ onOpenAddAccount, onOpenDeploy, 
           <button
             type="button"
             onClick={onOpenSearch}
-            className="btn-glass flex h-9 min-w-0 flex-1 items-center gap-2 rounded-full px-3.5 text-[12px] text-slate-300/80 sm:max-w-sm"
+            className="btn-glass flex h-9 w-9 shrink-0 items-center justify-center gap-2 rounded-full text-[12px] text-slate-300/80 sm:w-auto sm:min-w-0 sm:flex-1 sm:justify-start sm:px-3.5 sm:max-w-sm"
             title="جستجوی اکانت، پروژه یا سرویس"
           >
             <Search className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">جستجوی اکانت، پروژه یا سرویس…</span>
+            <span className="hidden truncate sm:inline">جستجوی اکانت، پروژه یا سرویس…</span>
             <kbd dir="ltr" className="mr-auto hidden shrink-0 rounded-md bg-white/[0.1] px-1.5 py-0.5 font-mono text-[10px] text-slate-300 md:inline">
               ⌘K
             </kbd>

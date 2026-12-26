@@ -92,8 +92,8 @@ export const AccountDetail: React.FC<{ onOpenDeploy: () => void }> = ({ onOpenDe
 
   if (!acc) {
     return (
-      <div className="stagger-in space-y-4 pb-24 lg:pb-10">
-        <div className="flex items-center gap-2 px-1">
+      <div className="stagger-in space-y-4 pb-32 lg:pb-10">
+        <div className="flex flex-wrap items-center gap-2 px-1">
           <button
             type="button"
             onClick={() => setActiveTab('accounts')}
@@ -260,7 +260,7 @@ export const AccountDetail: React.FC<{ onOpenDeploy: () => void }> = ({ onOpenDe
   };
 
   return (
-    <div className="stagger-in space-y-4 pb-24 lg:pb-10">
+    <div className="stagger-in space-y-4 pb-32 lg:pb-10">
       {/* Header */}
       <div className="flex items-center gap-2 px-1">
         <button
@@ -297,10 +297,10 @@ export const AccountDetail: React.FC<{ onOpenDeploy: () => void }> = ({ onOpenDe
             </button>
           </span>
         ) : (
-          <h1 className="min-w-0 truncate text-[19px] font-extrabold text-slate-50">{acc.name}</h1>
+          <h1 className="min-w-[9rem] flex-1 truncate text-[19px] font-extrabold text-slate-50 sm:min-w-0 sm:flex-none">{acc.name}</h1>
         )}
         <span className="chip-plan shrink-0">{trialLabel}</span>
-        <span className="flex-1" />
+        <span className="hidden flex-1 sm:block" />
         <button
           type="button"
           onClick={() => setActiveTab('metrics')}
