@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { MoreHorizontal } from 'lucide-react';
+import { MoreHorizontal, Tag } from 'lucide-react';
 import type { RailwayAccount } from '../types';
 import { accountDotTone, CreditBar, StatusDot } from './glass';
 import { AccountActionsSheet } from './AccountActions';
@@ -84,10 +84,21 @@ export const AccountCard = React.memo<AccountCardProps>(({ acc, serviceCount, id
         ) : typeof acc.creditExpiresInDays === 'number' && acc.creditExpiresInDays <= 7 ? (
           <span className="tabular-nums">· {acc.creditExpiresInDays} روز تا انقضای اعتبار</span>
         ) : null}
-        {acc.tags && acc.tags.length > 0 && (
-          <span className="min-w-0 truncate">· {acc.tags.join(' · ')}</span>
-        )}
       </div>
+
+      {acc.tags && acc.tags.length > 0 && (
+        <div className="mt-2.5 flex flex-wrap items-center gap-1.5" title={acc.tags.join('، ')}>
+          {acc.tags.slice(0, 4).map((t) => (
+            <span key={t} className="chip-tag">
+              <Tag className="h-3 w-3 shrink-0 opacity-80" />
+              <span>{t}</span>
+            </span>
+          ))}
+          {acc.tags.length > 4 && (
+            <span className="chip-tag chip-tag-more tabular-nums">+{acc.tags.length - 4}</span>
+          )}
+        </div>
+      )}
       {sheetOpen && <AccountActionsSheet acc={acc} onClose={() => setSheetOpen(false)} />}
     </div>
   );
