@@ -1,3 +1,11 @@
+# Railway Node Hub — Active account card brighter
+
+- The selected account's card in the Accounts tab is now brighter
+  overall (lighter olive-tinted surface), on top of the olive ring
+  and «اکانت فعال» badge.
+
+---
+
 # Railway Node Hub — Active account marked in Accounts tab
 
 - The currently selected account's card in the Accounts tab is now

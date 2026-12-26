@@ -159,7 +159,7 @@ export const AccountCard = React.memo<AccountCardProps>(({ acc, serviceCount, id
       aria-current={isActive ? 'true' : undefined}
       className={`glass-lite glass-lite-hover item-enter w-full cursor-pointer rounded-[22px] p-4 text-right ${
         isActive
-          ? 'shadow-[0_0_0_2px_rgba(163,230,53,0.75),0_0_24px_rgba(132,204,22,0.22)]'
+          ? 'glass-lite-active shadow-[0_0_0_2px_rgba(163,230,53,0.75),0_0_24px_rgba(132,204,22,0.22)]'
           : ''
       }`}
     >
