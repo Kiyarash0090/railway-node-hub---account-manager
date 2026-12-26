@@ -239,18 +239,12 @@ export const Topbar: React.FC<TopbarProps> = ({ onOpenAddAccount, onOpenSearch }
                 }
               />
               <span className="max-w-[92px] sm:max-w-[150px] truncate text-[11.5px] sm:text-xs whitespace-nowrap">
-                {activeAccount ? activeAccount.name : 'همه اکانت‌ها'}
+                {activeAccount ? activeAccount.name : 'انتخاب اکانت'}
               </span>
               {isActiveAccountDepleted && (
                 <span className="inline-flex items-center gap-0.5 text-[9px] font-bold text-rose-300 shrink-0">
                   <AlertCircle className="h-2.5 w-2.5 text-rose-400" />
                   صفر
-                </span>
-              )}
-              {!activeAccount && depletedAccountsCount > 0 && (
-                <span className="hidden sm:inline-flex items-center gap-1 text-[10px] font-medium text-rose-300 shrink-0">
-                  <span className="text-white/25">·</span>
-                  {depletedAccountsCount} صفر
                 </span>
               )}
               <ChevronDown
@@ -321,29 +315,6 @@ export const Topbar: React.FC<TopbarProps> = ({ onOpenAddAccount, onOpenSearch }
                     </div>
                   )}
 
-                  <button
-                    onClick={() => pickAccount('all')}
-                    className={`flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-xs transition my-1 border ${
-                      activeAccountId === 'all'
-                        ? 'bg-sky-500/12 border-sky-400/35 text-white font-semibold'
-                        : 'border-transparent text-slate-300 hover:bg-white/[0.05] hover:text-white'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2 truncate">
-                      <div className="h-2.5 w-2.5 rounded-full bg-sky-400 shrink-0" />
-                      <span className="truncate font-bold">همه اکانت‌ها (نمای جامع)</span>
-                      {depletedAccountsCount > 0 && (
-                        <span className="text-[10px] text-rose-300 font-semibold shrink-0">
-                          · {depletedAccountsCount} صفر
-                        </span>
-                      )}
-                    </div>
-                    <span className="font-mono text-slate-100 font-bold text-xs tabular-nums">
-                      ${totalCreditsRemaining.toFixed(2)}
-                    </span>
-                  </button>
-
-                  <div className="my-1 border-t border-white/[0.07]" />
 
                   <div className="max-h-[50vh] sm:max-h-56 overflow-y-auto space-y-1 pr-0.5 flex-1">
                     {filteredDropdownAccounts.length === 0 ? (

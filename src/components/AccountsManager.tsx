@@ -290,16 +290,6 @@ export const AccountsManager: React.FC<{ onOpenDeploy: () => void }> = () => {
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
-            {activeAccountId !== 'all' && (
-              <button
-                type="button"
-                onClick={() => setActiveAccountId('all')}
-                className="btn-glass rounded-full px-3.5 py-1.5 text-[11.5px] font-semibold"
-                title="نمایش جامع همه اکانت‌ها"
-              >
-                نمایش همه
-              </button>
-            )}
             <div className="flex items-center gap-1.5">
               <ArrowUpDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
               <select

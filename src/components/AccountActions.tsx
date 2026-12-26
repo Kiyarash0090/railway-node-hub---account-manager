@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { createPortal } from 'react-dom';
-import { CheckCircle2, Globe, RefreshCw, X } from 'lucide-react';
+import { CheckCircle2, Globe, Plus, RefreshCw, Tag, X } from 'lucide-react';
 import { useHubData, useHubUI, useBackHandler } from '../context/HubContext';
 import { regionLabel, RAILWAY_REGIONS, type RailwayAccount } from '../types';
 import {
@@ -60,7 +60,7 @@ export async function renameAccountEverywhere(
 /**
  * The account ⋯ sheet, shared by the account detail header and the account
  * cards in the accounts list: rename (hub + Railway workspace), copy API
- * token, Trial→Free convert, default region, metrics, delete (two-step).
+ * token, Trial→Free convert, default region, tags, metrics, delete (two-step).
  * `onRenameInline` lets the detail page keep its inline name editor; from a
  * card a small rename dialog opens instead.
  */
@@ -80,6 +80,8 @@ export const AccountActionsSheet: React.FC<{
   const [regionOpen, setRegionOpen] = useState(false);
   const [renameOpen, setRenameOpen] = useState(false);
   const [nameDraft, setNameDraft] = useState(acc.name);
+  const [tagsOpen, setTagsOpen] = useState(false);
+  const [tagDraft, setTagDraft] = useState('');
   const [regionSavingCode, setRegionSavingCode] = useState<string | null>(null);
   const [regionError, setRegionError] = useState<string | null>(null);
 
@@ -175,6 +177,20 @@ export const AccountActionsSheet: React.FC<{
     }
   };
 
+  const handleAddTag = () => {
+    const t = tagDraft.trim();
+    if (!t) return;
+    const tags = acc.tags || [];
+    if (!tags.some((x) => x.toLowerCase() === t.toLowerCase())) {
+      updateAccount(acc.id, { tags: [...tags, t] });
+    }
+    setTagDraft('');
+  };
+
+  const handleRemoveTag = (t: string) => {
+    updateAccount(acc.id, { tags: (acc.tags || []).filter((x) => x !== t) });
+  };
+
   const handleDelete = () => {
     if (!confirmDelete) {
       setConfirmDelete(true);
@@ -182,7 +198,7 @@ export const AccountActionsSheet: React.FC<{
       return;
     }
     deleteAccount(acc.id);
-    setActiveAccountId('all');
+    setActiveAccountId('');
     setActiveTab('accounts');
     onClose();
   };
@@ -198,6 +214,19 @@ export const AccountActionsSheet: React.FC<{
           void renameAccountEverywhere(acc, nameDraft, { updateAccount, addLog, sendCustomAlert });
           onClose();
         }}
+      />
+    );
+  }
+
+  if (tagsOpen) {
+    return (
+      <TagsDialog
+        acc={acc}
+        draft={tagDraft}
+        setDraft={setTagDraft}
+        onAdd={handleAddTag}
+        onRemove={handleRemoveTag}
+        onClose={onClose}
       />
     );
   }
@@ -250,6 +279,15 @@ export const AccountActionsSheet: React.FC<{
             ]
           : []),
         { label: 'تغییر ریجن پیش‌فرض', keepOpen: true, onClick: () => setRegionOpen(true) },
+        {
+          label:
+            acc.tags && acc.tags.length > 0 ? `تگ‌ها (${acc.tags.length})` : 'افزودن تگ',
+          keepOpen: true,
+          onClick: () => {
+            setTagDraft('');
+            setTagsOpen(true);
+          },
+        },
         {
           label: 'مصرف منابع',
           onClick: () => {
@@ -312,6 +350,83 @@ const RenameDialog: React.FC<{
             انصراف
           </button>
         </div>
+      </div>
+    </div>,
+    document.body
+  );
+};
+
+const TagsDialog: React.FC<{
+  acc: RailwayAccount;
+  draft: string;
+  setDraft: (v: string) => void;
+  onAdd: () => void;
+  onRemove: (t: string) => void;
+  onClose: () => void;
+}> = ({ acc, draft, setDraft, onAdd, onRemove, onClose }) => {
+  useBackHandler(true, onClose);
+  const tags = acc.tags || [];
+  return createPortal(
+    <div className="fixed inset-0 z-[1200] flex items-end sm:items-center justify-center" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
+      <div className="absolute inset-0 bg-black/65 backdrop-blur-[4px] sheet-scrim-anim" onClick={onClose} />
+      <div className="relative w-full sm:w-[380px] max-w-full rounded-t-[30px] sm:rounded-[26px] glass-modal p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-4 sheet-anim">
+        <div className="mx-auto mb-2 h-[5px] w-[42px] rounded-full bg-white/35 sm:hidden" aria-hidden="true" />
+        <div className="mb-3 flex items-center gap-1.5 text-[13px] font-bold text-slate-100">
+          <Tag className="h-4 w-4 text-lime-300" />
+          تگ‌های «{acc.name}»
+        </div>
+        {tags.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {tags.map((t) => (
+              <span key={t} className="chip-tag">
+                <span>{t}</span>
+                <button
+                  type="button"
+                  onClick={() => onRemove(t)}
+                  className="shrink-0 opacity-70 transition hover:text-rose-300 hover:opacity-100"
+                  title="حذف تگ"
+                  aria-label={`حذف تگ ${t}`}
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </span>
+            ))}
+          </div>
+        ) : (
+          <p className="text-[11.5px] text-slate-300/70">هنوز تگی برای این اکانت تنظیم نشده است.</p>
+        )}
+        <div className="mt-3.5 flex items-center gap-2">
+          <input
+            autoFocus
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                onAdd();
+              }
+              if (e.key === 'Escape') onClose();
+            }}
+            placeholder="تگ جدید + Enter"
+            className="min-w-0 flex-1 rounded-xl glass-input px-3 py-2.5 text-sm"
+          />
+          <button
+            type="button"
+            onClick={onAdd}
+            disabled={!draft.trim()}
+            className="btn-glass-primary flex shrink-0 items-center gap-1 rounded-full px-4 py-2.5 text-[12.5px] font-bold btn-press disabled:opacity-50"
+          >
+            <Plus className="h-4 w-4" />
+            افزودن
+          </button>
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className="btn-glass mt-4 w-full rounded-full py-2.5 text-[12.5px] font-semibold btn-press"
+        >
+          تمام
+        </button>
       </div>
     </div>,
     document.body

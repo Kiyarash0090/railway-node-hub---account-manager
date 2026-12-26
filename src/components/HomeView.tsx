@@ -1,5 +1,5 @@
 import React, { useCallback, useMemo, useState } from 'react';
-import { ArrowUpRight, ChevronLeft, Plus, RefreshCw, Server } from 'lucide-react';
+import { ArrowUpRight, ChevronLeft, Plus, RefreshCw, Server, Tag } from 'lucide-react';
 import { useHubData, useHubUI, useHubLogs } from '../context/HubContext';
 import { accountDotTone, accountServices, CountUp, CreditBar, StatusDot } from './glass';
 import { domainLabel, type RailwayAccount, type RailwayProject, type RailwayService } from '../types';
@@ -224,10 +224,7 @@ export const HomeView: React.FC<{ onOpenAddAccount: () => void }> = ({ onOpenAdd
           </button>
           <button
             type="button"
-            onClick={() => {
-              setActiveAccountId('all');
-              setActiveTab('account');
-            }}
+            onClick={() => setActiveTab('account')}
             className="glass-lite glass-lite-hover rounded-2xl p-3.5 text-right"
           >
             <span className="block font-mono text-[18px] font-extrabold tabular-nums text-slate-50">
@@ -310,6 +307,24 @@ export const HomeView: React.FC<{ onOpenAddAccount: () => void }> = ({ onOpenAdd
                 limit={activeAccount.creditLimit}
               />
             </span>
+            {activeAccount.tags && activeAccount.tags.length > 0 && (
+              <span
+                className="mt-3 flex flex-wrap items-center gap-1.5"
+                title={activeAccount.tags.join('، ')}
+              >
+                {activeAccount.tags.slice(0, 4).map((t) => (
+                  <span key={t} className="chip-tag">
+                    <Tag className="h-3 w-3 shrink-0 opacity-80" />
+                    <span>{t}</span>
+                  </span>
+                ))}
+                {activeAccount.tags.length > 4 && (
+                  <span className="chip-tag chip-tag-more tabular-nums">
+                    +{activeAccount.tags.length - 4}
+                  </span>
+                )}
+              </span>
+            )}
           </button>
         ) : (
           <button
@@ -320,14 +335,13 @@ export const HomeView: React.FC<{ onOpenAddAccount: () => void }> = ({ onOpenAdd
             <span className="flex items-center gap-2.5">
               <StatusDot tone="ok" />
               <span className="min-w-0 flex-1 truncate text-[16px] font-extrabold text-slate-50">
-                همه اکانت‌ها
+                انتخاب اکانت
               </span>
               <ChevronLeft className="h-4 w-4 shrink-0 text-slate-300/60" />
             </span>
             <span className="mt-2 block text-[11.5px] leading-relaxed text-slate-300/70 tabular-nums">
-              الان اکانت خاصی انتخاب نشده و نمای کلی {accounts.length} اکانت با {healthyServicesCount}{' '}
-              سرویس آنلاین فعال است. برای انتخاب اکانت فعال، از منوی بالای صفحه یا لیست اکانت‌ها یکی
-              را انتخاب کنید.
+              از منوی بالای صفحه یا لیست اکانت‌ها، اکانت فعال را انتخاب کنید. ({accounts.length} اکانت
+              با {healthyServicesCount} سرویس آنلاین)
             </span>
           </button>
         )}
@@ -372,7 +386,7 @@ export const HomeView: React.FC<{ onOpenAddAccount: () => void }> = ({ onOpenAdd
             onClick={() => setActiveTab('accounts')}
             className="text-[12px] font-semibold text-sky-400 transition hover:text-sky-300"
           >
-            همه اکانت‌ها
+            لیست اکانت‌ها
           </button>
         </div>
         <div className="-mx-1 flex snap-x snap-mandatory gap-2.5 overflow-x-auto px-1 pb-1.5 no-scrollbar">
@@ -428,10 +442,7 @@ export const HomeView: React.FC<{ onOpenAddAccount: () => void }> = ({ onOpenAdd
           {activeProjects.length > 9 && (
             <button
               type="button"
-              onClick={() => {
-                setActiveAccountId('all');
-                setActiveTab('account');
-              }}
+              onClick={() => setActiveTab('accounts')}
               className="text-[12px] font-semibold text-sky-400 transition hover:text-sky-300"
             >
               مشاهده همه

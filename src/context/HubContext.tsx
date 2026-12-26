@@ -323,7 +323,7 @@ interface HubDataContextType {
 }
 
 interface HubUIContextType {
-  activeAccountId: string; // 'all' or specific account id
+  activeAccountId: string; // specific account id ('' until accounts load)
   setActiveAccountId: (id: string) => void;
   activeTab: 'home' | 'accounts' | 'account' | 'settings' | 'metrics';
   setActiveTab: (tab: 'home' | 'accounts' | 'account' | 'settings' | 'metrics') => void;
@@ -394,9 +394,12 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // corrected by the "keep one real account selected" effect below.
   const [activeAccountId, setActiveAccountId] = useState<string>(() => {
     try {
-      return localStorage.getItem(ACTIVE_ACCOUNT_STORAGE_KEY) || 'all';
+      const saved = localStorage.getItem(ACTIVE_ACCOUNT_STORAGE_KEY);
+      // Legacy 'all' selection: no all-accounts view anymore; the
+      // keep-one-selected effect below falls back to the first account.
+      return saved && saved !== 'all' ? saved : '';
     } catch (e) {
-      return 'all';
+      return '';
     }
   });
   const [activeTab, setActiveTabState] = useState<HubTab>(() => {
@@ -981,17 +984,16 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   // Active Account Computation
-  const activeAccount = useMemo(() => {
-    if (activeAccountId === 'all') return null;
-    return accounts.find((a) => a.id === activeAccountId) || null;
-  }, [accounts, activeAccountId]);
+  const activeAccount = useMemo(
+    () => accounts.find((a) => a.id === activeAccountId) || null,
+    [accounts, activeAccountId]
+  );
 
-  // Support global 'all' accounts view or keep a valid account selected
+  // Always keep one real account selected (first account as fallback).
   useEffect(() => {
     if (accounts.length === 0) return;
-    if (activeAccountId === 'all') return;
     if (accounts.some((a) => a.id === activeAccountId)) return;
-    setActiveAccountId('all');
+    setActiveAccountId(accounts[0].id);
   }, [accounts, activeAccountId]);
 
   // Aggregate All Services (only services of real Railway projects; deleted and
@@ -1186,7 +1188,8 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const deletedAcc = accounts.find((a) => a.id === id);
     setAccounts((prev) => prev.filter((acc) => acc.id !== id));
     if (activeAccountId === id) {
-      setActiveAccountId('all');
+      // Fall back to the first remaining account (effect corrects '').
+      setActiveAccountId(accounts.find((a) => a.id !== id)?.id || '');
     }
     addLog({
       level: 'warn',
@@ -1550,13 +1553,13 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     scheduler.setAccounts(ids);
   }, [stateReady, accounts, getStagger]);
 
-  // Continuous staggered syncing only in the 'all' view. Single-account
-  // view keeps its 20s single sync (below) plus the 5-minute staggered
-  // sweep for the rest.
+  // Continuous staggered syncing of every account (starts spread across
+  // the 20s window) — the freshness the old all-accounts view had, kept
+  // now that one specific account is always selected.
   useEffect(() => {
     if (!stateReady) return;
-    getStagger().setContinuous(activeAccountId === 'all');
-  }, [stateReady, activeAccountId, getStagger]);
+    getStagger().setContinuous(true);
+  }, [stateReady, getStagger]);
 
   // Pause staggered starts while the tab is hidden; on return, overdue
   // accounts re-spread from now (first one immediately).
@@ -2385,46 +2388,6 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       stop();
     };
   }, [stateReady, setServiceDeployState]);
-
-  // Periodic refresh of the account on screen (every 20s — cadence
-  // unchanged). In the 'all' view the staggered scheduler owns automatic
-  // syncing (each account every ~20s, starts spread across the window);
-  // in single-account view this loop syncs just that account, with an
-  // immediate catch-up on tab return as before. The scheduler's own
-  // pause/resume handles catch-up in the 'all' view.
-  useEffect(() => {
-    if (!stateReady) return;
-    const stop = startVisibilityGatedPoll(
-      () => {
-        const activeId = activeIdRef.current;
-        if (activeId === 'all') return;
-        return syncOneAccountRef.current(activeId, { spinner: true });
-      },
-      20_000
-    );
-    return stop;
-  }, [stateReady]);
-
-  // Full sweep across every account, much less often: balances and
-  // projects of accounts the user is not looking at do not need
-  // 20-second freshness. In single-account view this is one staggered
-  // pass (starts spread across 20s, the on-screen account skipped as
-  // already fresh); in the 'all' view the continuous scheduler already
-  // covers every account every 20s, so the sweep is redundant there.
-  // Catch-up on tab return only when a sweep was actually missed —
-  // an unconditional one would full-sweep on every tab flap.
-  useEffect(() => {
-    if (!stateReady) return;
-    const stop = startVisibilityGatedPoll(
-      () => {
-        if (activeIdRef.current === 'all') return;
-        getStagger().sweepOnce();
-      },
-      5 * 60_000,
-      { catchUp: 'ifMissed' }
-    );
-    return stop;
-  }, [stateReady, getStagger]);
 
   const hasLowCreditAccount = useMemo(
     () => accounts.some((a) => a.creditRemaining < 0.2 && a.creditRemaining > 0),
