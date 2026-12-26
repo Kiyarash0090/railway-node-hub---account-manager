@@ -58,7 +58,13 @@ export interface RailwayService {
   port: number;
   healthEndpoint: string;
   domains: RailwayServiceDomain[];
+  /** Always empty in synced/persisted state: variable values are fetched
+   *  lazily per service when a variables view opens, never stored. */
   envVars: Record<string, string>;
+  /** Transient sync flags: that section's fetch failed and previous data
+   *  was kept. Not persisted. */
+  domainsStale?: boolean;
+  deploymentsStale?: boolean;
   /** Latest Railway deployment — source of the real status shown on cards and
    *  the target of restart/redeploy/stop. Filled by project sync. */
   latestDeploymentId?: string;

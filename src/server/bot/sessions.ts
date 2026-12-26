@@ -72,17 +72,65 @@ export interface ChatSession {
   };
   selectedAccountId?: string;
   view?: ViewContext;
+  /** Last activity, for the idle TTL sweep. Refreshed on every access so an
+   *  active flow never expires mid-use. */
+  lastActivityAt: number;
 }
 
 const sessions = new Map<number, ChatSession>();
 const MAX_REFS = 500;
+/** Idle sessions are dropped after 24h and the map is capped, evicting the
+ *  least-recently-active chat. Previously sessions were never deleted, so
+ *  every chat that ever touched the bot (admins only, but still) stayed in
+ *  memory for the life of the process. */
+export const SESSION_IDLE_TTL_MS = 24 * 60 * 60_000;
+const MAX_SESSIONS = 1000;
+
+function touch(chatId: number, s: ChatSession): void {
+  s.lastActivityAt = Date.now();
+  // Re-insert so map order is least-recently-active first (eviction order).
+  sessions.delete(chatId);
+  sessions.set(chatId, s);
+}
 
 export function getSession(chatId: number): ChatSession {
   let s = sessions.get(chatId);
   if (!s) {
-    s = { refs: new Map(), refSeq: 0, awaiting: null };
+    s = { refs: new Map(), refSeq: 0, awaiting: null, lastActivityAt: Date.now() };
     sessions.set(chatId, s);
+    while (sessions.size > MAX_SESSIONS) {
+      const oldest = sessions.keys().next().value;
+      if (oldest === undefined || oldest === chatId) break;
+      sessions.delete(oldest);
+    }
+    return s;
   }
+  touch(chatId, s);
+  return s;
+}
+
+/** Drop sessions idle past the TTL. Returns how many were removed. */
+export function sweepIdleSessions(now = Date.now()): number {
+  let removed = 0;
+  for (const [chatId, s] of sessions) {
+    if (now - s.lastActivityAt > SESSION_IDLE_TTL_MS) {
+      sessions.delete(chatId);
+      removed++;
+    }
+  }
+  return removed;
+}
+
+export function sessionCount(): number {
+  return sessions.size;
+}
+
+const sweepTimer = setInterval(() => sweepIdleSessions(), 60 * 60_000);
+sweepTimer.unref?.();
+
+function peek(chatId: number): ChatSession | undefined {
+  const s = sessions.get(chatId);
+  if (s) touch(chatId, s);
   return s;
 }
 
@@ -94,7 +142,7 @@ export function setSelectedAccount(chatId: number, accountId: string | null): vo
 }
 
 export function getSelectedAccount(chatId: number): string | undefined {
-  return sessions.get(chatId)?.selectedAccountId;
+  return peek(chatId)?.selectedAccountId;
 }
 
 export function clearSelectedAccount(chatId: number): void {
@@ -123,11 +171,11 @@ export function setViewService(
 }
 
 export function getViewProject(chatId: number): string | undefined {
-  return sessions.get(chatId)?.view?.projectId;
+  return peek(chatId)?.view?.projectId;
 }
 
 export function getViewService(chatId: number): ViewContext['serviceRef'] | undefined {
-  return sessions.get(chatId)?.view?.serviceRef;
+  return peek(chatId)?.view?.serviceRef;
 }
 
 export function registerRef(chatId: number, ref: CallbackRef): string {
@@ -142,7 +190,7 @@ export function registerRef(chatId: number, ref: CallbackRef): string {
 }
 
 export function resolveRef(chatId: number, key: string): CallbackRef | null {
-  const s = sessions.get(chatId);
+  const s = peek(chatId);
   return s?.refs.get(key) || null;
 }
 
@@ -152,7 +200,7 @@ export function setAwaiting(chatId: number, awaiting: AwaitingInput | null): voi
 }
 
 export function getAwaiting(chatId: number): AwaitingInput | null {
-  return sessions.get(chatId)?.awaiting || null;
+  return peek(chatId)?.awaiting || null;
 }
 
 export function setConfirmPending(
@@ -164,7 +212,7 @@ export function setConfirmPending(
 }
 
 export function getConfirmPending(chatId: number): ChatSession['confirmPending'] | null {
-  const p = sessions.get(chatId)?.confirmPending;
+  const p = peek(chatId)?.confirmPending;
   if (!p) return null;
   if (Date.now() > p.expiresAt) {
     sessions.get(chatId)!.confirmPending = undefined;
@@ -178,5 +226,5 @@ export function setLastScreen(chatId: number, screen: string): void {
 }
 
 export function getLastScreen(chatId: number): string | undefined {
-  return sessions.get(chatId)?.lastScreen;
+  return peek(chatId)?.lastScreen;
 }

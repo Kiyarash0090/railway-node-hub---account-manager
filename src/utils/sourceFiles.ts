@@ -6,8 +6,8 @@
  * parsed here because there is no filesystem to shell out to. Only stored and
  * deflated entries are supported — anything else is reported, not guessed at.
  */
-import type { SourceEntry } from './sourceBundle';
-import { readZipEntries } from './zipArchive';
+import { IgnoreMatcher, type SourceEntry } from './sourceBundle';
+import { listZipEntryPaths, readZipEntries } from './zipArchive';
 
 export type { SourceEntry };
 
@@ -44,13 +44,40 @@ export function isSensitiveFile(path: string): boolean {
 /** Path components the bundler always drops — never worth reading into memory. */
 const NEVER_UPLOADED = new Set(['.git', 'node_modules']);
 
+/** Files read even when an ignore rule matches them, because the UI needs
+ *  their contents before bundling: the ignore files themselves, `.env*`
+ *  (variable auto-fill) and Dockerfiles (build/start detection). Everything
+ *  else that is ignored is never read into memory at all (Phase 5) — it
+ *  stays in the entry list as a `data: null` placeholder so listings and
+ *  sensitive-file warnings still see the path. */
+function mustReadDespiteIgnore(strippedPath: string): boolean {
+  const name = strippedPath.split('/').pop() || '';
+  if (name === '.gitignore' || name === '.railwayignore') return true;
+  if (/^\.env(\.[A-Za-z0-9_-]+)?$/.test(name)) return true;
+  const lower = strippedPath.toLowerCase();
+  return lower === 'dockerfile' || lower.endsWith('/dockerfile') || /dockerfile\.[a-z]+$/.test(lower);
+}
+
+function isIgnoreFile(strippedPath: string): boolean {
+  const name = strippedPath.split('/').pop() || '';
+  return name === '.gitignore' || name === '.railwayignore';
+}
+
+/** The prefix stripCommonRoot will remove later, computed from paths alone
+ *  so ignore matching here sees exactly the paths the bundler will see. */
+function commonRootPrefix(paths: string[]): string {
+  if (paths.length === 0) return '';
+  const roots = new Set(paths.map((p) => p.split('/')[0]));
+  if (roots.size !== 1) return '';
+  const root = [...roots][0];
+  if (paths.some((p) => p === root)) return '';
+  return `${root}/`;
+}
+
 /** Reads a folder picked with `<input webkitdirectory>`. */
 export async function readDirectoryFiles(files: FileList | File[]): Promise<SourceEntry[]> {
-  const list = Array.from(files);
-  const entries: SourceEntry[] = [];
-  let total = 0;
-
-  for (const file of list) {
+  const picked: { file: File; relPath: string }[] = [];
+  for (const file of Array.from(files)) {
     const relPath = ((file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name)
       .replace(/\\/g, '/')
       .replace(/^\/+/, '');
@@ -59,6 +86,37 @@ export async function readDirectoryFiles(files: FileList | File[]): Promise<Sour
     // installed is mostly node_modules, and reading it would blow the limit
     // (and the tab's memory) for files that would be dropped anyway.
     if (relPath.split('/').some((part) => NEVER_UPLOADED.has(part))) continue;
+    picked.push({ file, relPath });
+  }
+
+  // Ignore rules are applied BEFORE reading file contents: first the ignore
+  // files themselves (small), then everything they don't exclude. The
+  // folder's own .gitignore / .railwayignore protect the upload without
+  // extra input, and a 300MB ignored dist/ no longer blocks a 10MB source.
+  const prefix = commonRootPrefix(picked.map((p) => p.relPath));
+  const stripped = (relPath: string) =>
+    prefix && relPath.startsWith(prefix) ? relPath.slice(prefix.length) : relPath;
+
+  const ignoreEntries: SourceEntry[] = [];
+  for (const { file, relPath } of picked) {
+    if (isIgnoreFile(stripped(relPath))) {
+      ignoreEntries.push({
+        path: relPath,
+        data: new Uint8Array(await file.arrayBuffer()),
+        directory: false,
+      });
+    }
+  }
+  const matcher = new IgnoreMatcher(collectIgnorePatterns(ignoreEntries));
+
+  const entries: SourceEntry[] = [];
+  let total = 0;
+  for (const { file, relPath } of picked) {
+    const path = stripped(relPath);
+    if (matcher.ignores(path, false) && !mustReadDespiteIgnore(path)) {
+      entries.push({ path: relPath, data: null, directory: false });
+      continue;
+    }
     total += file.size;
     if (total > MAX_SOURCE_BYTES) {
       throw new Error(
@@ -72,8 +130,6 @@ export async function readDirectoryFiles(files: FileList | File[]): Promise<Sour
     });
   }
 
-  // The ignore files are read from the selection itself, so the folder's own
-  // .gitignore / .railwayignore protect the upload without extra input.
   return entries;
 }
 
@@ -166,12 +222,30 @@ export function extractEnvFromEntries(entries: SourceEntry[]): {
   };
 }
 
-/** Parses a .zip into source entries, dropping the common top-level folder. */
+/** Parses a .zip into source entries, dropping the common top-level folder.
+ *  Ignore rules apply before inflating (Phase 5): pass one inflates only the
+ *  ignore files, pass two inflates everything they don't exclude — a zip
+ *  full of node_modules no longer expands into tab memory just to be
+ *  dropped by the bundler. */
 export async function readZipArchive(file: File): Promise<SourceEntry[]> {
   if (file.size > MAX_SOURCE_BYTES) {
     throw new Error('حجم فایل zip بیش از حد مجاز است.');
   }
-  return readZipEntries(new Uint8Array(await file.arrayBuffer()), MAX_SOURCE_BYTES);
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const prefix = commonRootPrefix(listZipEntryPaths(bytes));
+  const stripped = (path: string) =>
+    prefix && path.startsWith(prefix) ? path.slice(prefix.length) : path;
+
+  const ignorePass = await readZipEntries(bytes, MAX_SOURCE_BYTES, (path) =>
+    isIgnoreFile(stripped(path))
+  );
+  const matcher = new IgnoreMatcher(collectIgnorePatterns(ignorePass));
+
+  return readZipEntries(bytes, MAX_SOURCE_BYTES, (path) => {
+    if (path.split('/').some((part) => NEVER_UPLOADED.has(part))) return false;
+    const strippedPath = stripped(path);
+    return !matcher.ignores(strippedPath, false) || mustReadDespiteIgnore(strippedPath);
+  });
 }
 
 export { parseDockerfile, findAndParseDockerfile, type DockerfileConfig } from './dockerfileParser';

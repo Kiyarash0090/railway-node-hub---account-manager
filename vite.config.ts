@@ -10,7 +10,10 @@ export default defineConfig(() => {
       react(),
       tailwindcss(),
       VitePWA({
-        registerType: 'autoUpdate',
+        // Prompt mode: a new deploy waits instead of silently taking over;
+        // UpdatePrompt shows a banner and reloads on the user's click.
+        registerType: 'prompt',
+        injectRegister: false,
         includeAssets: [
           'favicon.ico',
           'favicon.svg',
@@ -74,12 +77,27 @@ export default defineConfig(() => {
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
         },
+        // No service worker in dev: it served stale chunks while iterating.
+        // Production PWA (precache + update prompt) is unchanged.
         devOptions: {
-          enabled: true,
-          type: 'module',
+          enabled: false,
         },
       }),
     ],
+    build: {
+      rollupOptions: {
+        output: {
+          // Stable vendor chunks: app-code updates don't bust the cached
+          // react/lucide downloads (hashed names change only with deps).
+          manualChunks(id: string) {
+            if (!id.includes('node_modules')) return undefined;
+            if (/node_modules\/(react|react-dom|scheduler)\//.test(id)) return 'vendor-react';
+            if (id.includes('node_modules/lucide-react/')) return 'vendor-lucide';
+            return undefined;
+          },
+        },
+      },
+    },
     resolve: {
       alias: {
         '@': path.resolve(process.cwd(), '.'),

@@ -1,22 +1,54 @@
-import React, { useState, useRef } from 'react';
-import { MotionConfig } from 'motion/react';
-import { HubProvider, useHub, useBackHandler, HubTab } from './context/HubContext';
+import React, { Suspense, useEffect, useState, useRef } from 'react';
+import { HubProvider, useHubUI, useBackHandler, HubTab } from './context/HubContext';
 import { AuthGate } from './components/AuthGate';
 import { Header } from './components/Header';
 import { MobileTabBar } from './components/MobileTabBar';
-import { OverviewDashboard } from './components/OverviewDashboard';
-import { AccountsManager } from './components/AccountsManager';
-import { NodesView } from './components/NodesView';
-import { MetricsDashboard } from './components/MetricsDashboard';
-import { DeployModal } from './components/DeployModal';
+import { UpdatePrompt } from './components/UpdatePrompt';
+import {
+  OverviewDashboardLazy,
+  AccountsManagerLazy,
+  NodesViewLazy,
+  MetricsDashboardLazy,
+  DeployModalLazy,
+  preloadAllViewsIdle,
+} from './lazyViews';
 import { useMobileSwipe, MOBILE_NAV_TABS } from './hooks/useMobileSwipe';
-import { CornerDownLeft } from 'lucide-react';
+import { CornerDownLeft, Loader2 } from 'lucide-react';
+
+/** Shown only while a tab chunk is still in flight (first visit before the
+ *  idle prefetch lands); sized like a content panel to avoid layout jump. */
+const TabFallback: React.FC = () => (
+  <div className="rounded-2xl glass-panel p-10 flex items-center justify-center gap-2 text-xs text-slate-400">
+    <Loader2 className="h-4 w-4 animate-spin text-sky-400" />
+    <span>در حال بارگذاری…</span>
+  </div>
+);
+
+/** Modal-shaped placeholder while the deploy chunk loads first time. */
+const ModalFallback: React.FC = () => (
+  <div className="fixed inset-0 z-[2000] flex items-center justify-center bg-[#050811]/55 p-3 backdrop-blur-md modal-backdrop-anim">
+    <div className="rounded-3xl glass-modal px-6 py-5 flex items-center gap-2 text-xs text-slate-300 modal-content-anim">
+      <Loader2 className="h-4 w-4 animate-spin text-sky-400" />
+      <span>در حال بارگذاری…</span>
+    </div>
+  </div>
+);
 
 const AppContent: React.FC = () => {
-  const { activeTab, setActiveTab, showExitToast } = useHub();
+  const { activeTab, setActiveTab, showExitToast } = useHubUI();
 
   const [isDeployOpen, setIsDeployOpen] = useState(false);
+  const [deployEverOpened, setDeployEverOpened] = useState(false);
   const mainRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    preloadAllViewsIdle();
+  }, []);
+
+  const openDeploy = () => {
+    setDeployEverOpened(true);
+    setIsDeployOpen(true);
+  };
 
   // Mobile back button: closes DeployModal if open
   useBackHandler(isDeployOpen, () => setIsDeployOpen(false));
@@ -97,19 +129,21 @@ const AppContent: React.FC = () => {
         className="relative z-10 mx-auto w-full max-w-7xl flex-1 px-3 py-5 sm:px-6 sm:py-6 overflow-x-clip"
       >
         <div key={activeTab} className={pageTransitionClass}>
-          {activeTab === 'dashboard' && (
-            <OverviewDashboard onOpenAddAccount={handleOpenAddAccount} />
-          )}
+          <Suspense fallback={<TabFallback />}>
+            {activeTab === 'dashboard' && (
+              <OverviewDashboardLazy onOpenAddAccount={handleOpenAddAccount} />
+            )}
 
-          {activeTab === 'accounts' && (
-            <AccountsManager onOpenDeploy={() => setIsDeployOpen(true)} />
-          )}
+            {activeTab === 'accounts' && (
+              <AccountsManagerLazy onOpenDeploy={openDeploy} />
+            )}
 
-          {activeTab === 'nodes' && (
-            <NodesView onOpenDeploy={() => setIsDeployOpen(true)} />
-          )}
+            {activeTab === 'nodes' && (
+              <NodesViewLazy onOpenDeploy={openDeploy} />
+            )}
 
-          {activeTab === 'metrics' && <MetricsDashboard />}
+            {activeTab === 'metrics' && <MetricsDashboardLazy />}
+          </Suspense>
         </div>
       </main>
 
@@ -166,20 +200,29 @@ const AppContent: React.FC = () => {
       {/* Mobile Tab Bar */}
       <MobileTabBar />
 
-      {/* Modals */}
-      <DeployModal isOpen={isDeployOpen} onClose={() => setIsDeployOpen(false)} />
+      {/* Modals — lazy chunk, mounted on first open, kept mounted after so
+          the form draft is preserved across close/reopen exactly as before. */}
+      {deployEverOpened && (
+        <Suspense fallback={isDeployOpen ? <ModalFallback /> : null}>
+          <DeployModalLazy isOpen={isDeployOpen} onClose={() => setIsDeployOpen(false)} />
+        </Suspense>
+      )}
     </div>
   );
 };
 
 export default function App() {
+  // Reduced-motion is honored by the global CSS media query in index.css
+  // (animation/transition durations collapse), as it was for motion via
+  // MotionConfig reducedMotion="user".
   return (
-    <MotionConfig reducedMotion="user">
+    <>
+      <UpdatePrompt />
       <AuthGate>
         <HubProvider>
           <AppContent />
         </HubProvider>
       </AuthGate>
-    </MotionConfig>
+    </>
   );
 }

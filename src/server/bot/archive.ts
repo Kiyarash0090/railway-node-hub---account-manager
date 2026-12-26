@@ -85,7 +85,15 @@ function stripCommonRoot<T extends { path: string; directory: boolean }>(entries
 
 /** Reads a .zip into a gzipped ustar tarball with `./`-prefixed entries. */
 export async function zipToTarGz(bytes: Buffer): Promise<Buffer> {
-  const parsed = await readZipEntries(bytes, MAX_ARCHIVE_BYTES);
+  if (bytes.length > MAX_ARCHIVE_BYTES) {
+    throw new Error('حجم فایل zip بیش از حد مجاز است.');
+  }
+  // .git/node_modules are never uploaded, so never inflate them either.
+  const parsed = await readZipEntries(
+    bytes,
+    MAX_ARCHIVE_BYTES,
+    (path) => !path.split('/').some((part) => ALWAYS_SKIPPED.has(part))
+  );
 
   const kept = stripCommonRoot(
     parsed
@@ -114,19 +122,38 @@ export async function zipToTarGz(bytes: Buffer): Promise<Buffer> {
       .map((entry) => ({ path: entry.path, data: entry.data as Uint8Array | null, directory: false })),
   ];
 
-  const chunks: Buffer[] = [];
+  // Stream the tar into gzip instead of concatenating it whole and running
+  // gzipSync: the sync version blocked the event loop (bot polling, web
+  // sync) for the entire compression of a large archive, and the concat
+  // doubled its memory. Entry data is passed as a view, not a copy.
+  const gzip = zlib.createGzip();
+  const out: Buffer[] = [];
+  const done = new Promise<Buffer>((resolve, reject) => {
+    gzip.on('data', (chunk: Buffer) => out.push(chunk));
+    gzip.on('end', () => resolve(Buffer.concat(out)));
+    gzip.on('error', reject);
+  });
+
+  const write = async (chunk: Buffer): Promise<void> => {
+    if (!gzip.write(chunk)) {
+      await new Promise<void>((resolve) => gzip.once('drain', resolve));
+    }
+  };
+
   for (const entry of ordered) {
     const name = entry.directory ? `./${entry.path}/` : `./${entry.path}`;
     const size = entry.data ? entry.data.length : 0;
-    chunks.push(makeHeader(name, size, entry.directory));
+    await write(makeHeader(name, size, entry.directory));
     if (entry.data && size > 0) {
-      chunks.push(Buffer.from(entry.data));
+      await write(
+        Buffer.from(entry.data.buffer, entry.data.byteOffset, entry.data.byteLength)
+      );
       const padding = Math.ceil(size / BLOCK) * BLOCK - size;
-      if (padding > 0) chunks.push(Buffer.alloc(padding));
+      if (padding > 0) await write(Buffer.alloc(padding));
     }
   }
   // Two zero blocks mark the end of the archive.
-  chunks.push(Buffer.alloc(BLOCK * 2));
+  gzip.end(Buffer.alloc(BLOCK * 2));
 
-  return zlib.gzipSync(Buffer.concat(chunks));
+  return done;
 }

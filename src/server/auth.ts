@@ -1,4 +1,5 @@
-import { scryptSync, randomBytes, timingSafeEqual, createHmac } from 'crypto';
+import { scrypt, randomBytes, timingSafeEqual, createHmac } from 'crypto';
+import { promisify } from 'util';
 import fs from 'fs';
 import path from 'path';
 import type { Express, NextFunction, Request, Response } from 'express';
@@ -11,11 +12,11 @@ interface Credentials {
   passwordHash: string;
   salt: string;
   createdAt: string;
-}
-
-interface Session {
-  username: string;
-  expiresAt: number;
+  /** Random HMAC signing secret, persisted with the credentials (same file,
+   *  same volume) so tokens survive restarts/redeploys. Absent in auth.json
+   *  files written before Phase 5 — generated and persisted on first use.
+   *  Older builds ignore the extra field, so rollback stays safe. */
+  sessionSecret?: string;
 }
 
 interface TokenPayload {
@@ -24,58 +25,199 @@ interface TokenPayload {
   rnd: string;
 }
 
-const sessions = new Map<string, Session>();
-const revokedTokens = new Set<string>();
+/** Revoked (logged-out / rotated) tokens. HMAC tokens are self-contained, so
+ *  revocation needs this denylist — but bounded: an LRU capped at 2000
+ *  entries evicting the OLDEST revocation. The previous implementation
+ *  cleared the whole set past 2000, resurrecting every revoked token at
+ *  once. Entries also carry the token's own expiry so dead revocations can
+ *  be pruned instead of occupying the budget. */
+const MAX_REVOKED_TOKENS = 2000;
+const revokedTokens = new Map<string, number>();
+
+export function revokedTokenCount(): number {
+  return revokedTokens.size;
+}
+
+/** Per-IP login failure limiter: 10 failures per 15 minutes → 429 until the
+ *  oldest failure leaves the window. A successful login resets the IP.
+ *  In-memory and bounded (oldest IPs evicted past the cap); a restart resets
+ *  it, which is the safe direction for the legitimate owner. */
+export class LoginRateLimiter {
+  private failures = new Map<string, number[]>();
+
+  constructor(
+    private readonly maxFailures = 10,
+    private readonly windowMs = 15 * 60_000,
+    private readonly maxIps = 10_000
+  ) {}
+
+  /** Seconds until this IP may try again, or 0 if it may try now. */
+  retryAfterSeconds(ip: string, now = Date.now()): number {
+    const list = this.prune(ip, now);
+    if (!list || list.length < this.maxFailures) return 0;
+    return Math.max(1, Math.ceil((list[0] + this.windowMs - now) / 1000));
+  }
+
+  recordFailure(ip: string, now = Date.now()): void {
+    const list = this.prune(ip, now) ?? [];
+    list.push(now);
+    // Keep only the newest maxFailures stamps: older ones can no longer
+    // affect the window math once this many newer failures exist.
+    this.failures.set(ip, list.slice(-this.maxFailures));
+    while (this.failures.size > this.maxIps) {
+      const oldest = this.failures.keys().next().value;
+      if (oldest === undefined) break;
+      this.failures.delete(oldest);
+    }
+  }
+
+  recordSuccess(ip: string): void {
+    this.failures.delete(ip);
+  }
+
+  get size(): number {
+    return this.failures.size;
+  }
+
+  private prune(ip: string, now: number): number[] | null {
+    const list = this.failures.get(ip);
+    if (!list) return null;
+    const kept = list.filter((t) => now - t < this.windowMs);
+    if (kept.length === 0) {
+      this.failures.delete(ip);
+      return null;
+    }
+    if (kept.length !== list.length) this.failures.set(ip, kept);
+    return kept;
+  }
+}
+
+const loginRateLimiter = new LoginRateLimiter();
 
 export function authFilePath(): string {
   return process.env.AUTH_FILE_PATH || path.resolve(process.cwd(), 'data', 'auth.json');
 }
 
+// Credentials cache: authGuard runs on every /api request and used to do a
+// synchronous disk read + JSON.parse of auth.json each time (getSecretKey).
+// Single-process deployment, so cache in-process and invalidate on the only
+// two writers (setup, change-password). External edits to auth.json while
+// the process runs are not picked up until restart.
+let credCache: Credentials | null = null;
+let credLoadedForPath: string | null = null;
+
 function readCredentials(): Credentials | null {
+  const file = authFilePath();
+  if (credLoadedForPath === file) return credCache;
+  credLoadedForPath = file;
   try {
-    const raw = fs.readFileSync(authFilePath(), 'utf8');
+    const raw = fs.readFileSync(file, 'utf8');
     const data = JSON.parse(raw);
-    if (data?.username && data?.passwordHash && data?.salt) return data as Credentials;
-    return null;
+    credCache =
+      data?.username && data?.passwordHash && data?.salt ? (data as Credentials) : null;
   } catch {
-    return null;
+    credCache = null;
   }
+  return credCache;
 }
 
-function hashPassword(password: string, salt: string): string {
-  return scryptSync(password, salt, 64).toString('hex');
+function cacheCredentials(cred: Credentials): void {
+  credCache = cred;
+  credLoadedForPath = authFilePath();
 }
 
-function verifyPassword(password: string, cred: Credentials): boolean {
-  const hash = hashPassword(password, cred.salt);
+const scryptAsync = promisify(scrypt) as (
+  password: string,
+  salt: string,
+  keylen: number
+) => Promise<Buffer>;
+
+/** Async scrypt: the sync version blocked the event loop ~50-100ms per login
+ *  attempt (stalling sync polls and bot updates). Same parameters and hex
+ *  format as before, so existing stored hashes verify unchanged. */
+async function hashPassword(password: string, salt: string): Promise<string> {
+  return (await scryptAsync(password, salt, 64)).toString('hex');
+}
+
+async function verifyPassword(password: string, cred: Credentials): Promise<boolean> {
+  const hash = await hashPassword(password, cred.salt);
   const a = Buffer.from(hash, 'hex');
   const b = Buffer.from(cred.passwordHash, 'hex');
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-function getSecretKey(): string {
+/** Signing keys accepted for verification, newest first. The persisted
+ *  random secret is what new tokens are signed with; the credential-derived
+ *  key is still accepted so sessions issued before Phase 5 (7-day TTL) keep
+ *  working across the upgrade. Before setup completes there is NO key and no
+ *  token verifies — previously a hardcoded fallback secret meant anyone
+ *  could forge a valid token for a not-yet-set-up install. */
+function getSecretKeys(): string[] {
   const cred = readCredentials();
-  if (cred) {
-    return `${cred.username}:${cred.passwordHash}:${cred.salt}`;
+  if (!cred) return [];
+  const keys: string[] = [];
+  const persisted = ensureSessionSecret(cred);
+  if (persisted) keys.push(persisted);
+  keys.push(`${cred.username}:${cred.passwordHash}:${cred.salt}`);
+  return keys;
+}
+
+/** Returns the persisted random signing secret, generating and writing it
+ *  into auth.json on first use for pre-Phase-5 files. If the write fails
+ *  (read-only volume), returns null and issuance falls back to the
+ *  credential-derived key — login must never break over this. */
+function ensureSessionSecret(cred: Credentials): string | null {
+  if (cred.sessionSecret) return cred.sessionSecret;
+  const secret = randomBytes(32).toString('hex');
+  const updated: Credentials = { ...cred, sessionSecret: secret };
+  try {
+    fs.writeFileSync(authFilePath(), JSON.stringify(updated, null, 2), { mode: 0o600 });
+    cacheCredentials(updated);
+    return secret;
+  } catch {
+    return null;
   }
-  return 'railway-hub-default-fallback-session-secret-key-salt';
 }
 
 function createSignedToken(username: string): string {
+  const keys = getSecretKeys();
+  if (keys.length === 0) {
+    // Only reachable if called before setup; every route creates/loads
+    // credentials first, so this is a programming error, not a user state.
+    throw new Error('Cannot issue a session token before setup');
+  }
   const payload: TokenPayload = {
     u: username,
     exp: Date.now() + SESSION_TTL_MS,
     rnd: randomBytes(16).toString('hex'),
   };
   const payloadStr = Buffer.from(JSON.stringify(payload)).toString('base64url');
-  const signature = createHmac('sha256', getSecretKey()).update(payloadStr).digest('base64url');
+  const signature = createHmac('sha256', keys[0]).update(payloadStr).digest('base64url');
   return `${payloadStr}.${signature}`;
 }
 
 export function revokeToken(token: string): void {
-  revokedTokens.add(token);
-  if (revokedTokens.size > 2000) {
-    revokedTokens.clear();
+  // Record the token's own expiry when parseable so the entry can be pruned
+  // once the token would be rejected as expired anyway.
+  let expiresAt = Date.now() + SESSION_TTL_MS;
+  try {
+    const payload: TokenPayload = JSON.parse(
+      Buffer.from(token.slice(0, token.indexOf('.')), 'base64url').toString('utf8')
+    );
+    if (typeof payload?.exp === 'number') expiresAt = payload.exp;
+  } catch {
+    // Unparseable token: keep the default retention.
+  }
+  revokedTokens.delete(token);
+  revokedTokens.set(token, expiresAt);
+  const now = Date.now();
+  for (const [t, exp] of revokedTokens) {
+    if (exp <= now) revokedTokens.delete(t);
+  }
+  while (revokedTokens.size > MAX_REVOKED_TOKENS) {
+    const oldest = revokedTokens.keys().next().value;
+    if (oldest === undefined) break;
+    revokedTokens.delete(oldest);
   }
 }
 
@@ -83,38 +225,28 @@ export function verifySessionToken(token: string): string | null {
   if (!token || typeof token !== 'string') return null;
   if (revokedTokens.has(token)) return null;
 
-  // 1. Try HMAC signed token
+  // HMAC-signed tokens are self-contained; there is no server-side session
+  // table to consult (the old in-memory map only ever mirrored tokens this
+  // same function already accepted, and grew without bound).
   const dotIndex = token.indexOf('.');
-  if (dotIndex > 0) {
-    const payloadB64 = token.slice(0, dotIndex);
-    const signature = token.slice(dotIndex + 1);
+  if (dotIndex <= 0) return null;
+  const payloadB64 = token.slice(0, dotIndex);
+  const signature = token.slice(dotIndex + 1);
+  const sigBuf = Buffer.from(signature);
+  for (const key of getSecretKeys()) {
+    const expectedSignature = createHmac('sha256', key).update(payloadB64).digest('base64url');
+    const expBuf = Buffer.from(expectedSignature);
+    if (sigBuf.length !== expBuf.length || !timingSafeEqual(sigBuf, expBuf)) continue;
     try {
-      const expectedSignature = createHmac('sha256', getSecretKey()).update(payloadB64).digest('base64url');
-      const sigBuf = Buffer.from(signature);
-      const expBuf = Buffer.from(expectedSignature);
-      if (sigBuf.length === expBuf.length && timingSafeEqual(sigBuf, expBuf)) {
-        const payload: TokenPayload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
-        if (payload && payload.u && typeof payload.exp === 'number') {
-          if (payload.exp > Date.now()) {
-            return payload.u;
-          }
-        }
+      const payload: TokenPayload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+      if (payload && payload.u && typeof payload.exp === 'number' && payload.exp > Date.now()) {
+        return payload.u;
       }
     } catch {
       // invalid payload JSON or format
     }
+    return null;
   }
-
-  // 2. Fallback to in-memory sessions map
-  const session = sessions.get(token);
-  if (session) {
-    if (session.expiresAt > Date.now()) {
-      return session.username;
-    } else {
-      sessions.delete(token);
-    }
-  }
-
   return null;
 }
 
@@ -177,7 +309,6 @@ function sessionCookie(token: string, maxAgeSec: number, req?: Request): string 
 
 function startSession(res: Response, username: string, req?: Request): string {
   const token = createSignedToken(username);
-  sessions.set(token, { username, expiresAt: Date.now() + SESSION_TTL_MS });
   res.setHeader('Set-Cookie', sessionCookie(token, Math.floor(SESSION_TTL_MS / 1000), req));
   return token;
 }
@@ -185,7 +316,6 @@ function startSession(res: Response, username: string, req?: Request): string {
 function clearSession(req: Request, res: Response): void {
   const token = extractAuthToken(req);
   if (token) {
-    sessions.delete(token);
     revokeToken(token);
   }
   const isHttps = req ? (req.secure || req.headers['x-forwarded-proto'] === 'https') : true;
@@ -206,7 +336,7 @@ export function mountAuthRoutes(app: Express): void {
     });
   });
 
-  app.post('/api/auth/setup', (req, res) => {
+  app.post('/api/auth/setup', async (req, res) => {
     if (readCredentials()) {
       return res.status(409).json({ error: 'Setup already completed' });
     }
@@ -222,9 +352,10 @@ export function mountAuthRoutes(app: Express): void {
     const salt = randomBytes(16).toString('hex');
     const cred: Credentials = {
       username: username.trim(),
-      passwordHash: hashPassword(password, salt),
+      passwordHash: await hashPassword(password, salt),
       salt,
       createdAt: new Date().toISOString(),
+      sessionSecret: randomBytes(32).toString('hex'),
     };
 
     const file = authFilePath();
@@ -232,6 +363,7 @@ export function mountAuthRoutes(app: Express): void {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       // wx: fail if file already exists (race protection between check and write)
       fs.writeFileSync(file, JSON.stringify(cred, null, 2), { mode: 0o600, flag: 'wx' });
+      cacheCredentials(cred);
     } catch (err: any) {
       if (err?.code === 'EEXIST') {
         return res.status(409).json({ error: 'Setup already completed' });
@@ -243,25 +375,41 @@ export function mountAuthRoutes(app: Express): void {
     res.json({ success: true, username: cred.username, token });
   });
 
-  app.post('/api/auth/login', (req, res) => {
+  app.post('/api/auth/login', async (req, res) => {
     const cred = readCredentials();
     if (!cred) {
       return res.status(400).json({ error: 'Setup required' });
     }
 
+    // req.ip honors the app's trust-proxy setting (one Railway edge hop), so
+    // this keys on the real client, not the shared proxy address.
+    const ip = req.ip || req.socket?.remoteAddress || 'unknown';
+    const retryAfter = loginRateLimiter.retryAfterSeconds(ip);
+    if (retryAfter > 0) {
+      res.setHeader('Retry-After', String(retryAfter));
+      return res.status(429).json({
+        error: 'تلاش‌های ناموفق زیاد بوده است؛ چند دقیقه بعد دوباره تلاش کنید',
+        retryAfterSeconds: retryAfter,
+      });
+    }
+
     const { username, password } = req.body || {};
     const usernameOk = typeof username === 'string' && username.trim() === cred.username;
-    const passwordOk = typeof password === 'string' && verifyPassword(password, cred);
+    // Always run scrypt when a password was supplied, even for a wrong
+    // username, so response timing does not reveal which part was wrong.
+    const passwordOk = typeof password === 'string' && (await verifyPassword(password, cred));
     if (!usernameOk || !passwordOk) {
+      loginRateLimiter.recordFailure(ip);
       return res.status(401).json({ error: 'نام کاربری یا رمز عبور اشتباه است' });
     }
 
+    loginRateLimiter.recordSuccess(ip);
     const token = startSession(res, cred.username, req);
     res.json({ success: true, username: cred.username, token });
   });
 
   // Authenticated Change Password Endpoint
-  app.post('/api/auth/change-password', (req, res) => {
+  app.post('/api/auth/change-password', async (req, res) => {
     const user = getSessionUser(req);
     if (!user) {
       return res.status(401).json({ error: 'برای تغییر رمز عبور ابتدا باید وارد حساب کاربری شوید' });
@@ -273,7 +421,7 @@ export function mountAuthRoutes(app: Express): void {
     }
 
     const { currentPassword, newPassword } = req.body || {};
-    if (typeof currentPassword !== 'string' || !verifyPassword(currentPassword, cred)) {
+    if (typeof currentPassword !== 'string' || !(await verifyPassword(currentPassword, cred))) {
       return res.status(400).json({ error: 'رمز عبور فعلی اشتباه است' });
     }
 
@@ -284,14 +432,18 @@ export function mountAuthRoutes(app: Express): void {
     const salt = randomBytes(16).toString('hex');
     const updatedCred: Credentials = {
       username: cred.username,
-      passwordHash: hashPassword(newPassword, salt),
+      passwordHash: await hashPassword(newPassword, salt),
       salt,
       createdAt: cred.createdAt,
+      // Rotate the signing secret too: a password change must invalidate
+      // sessions on other devices, as the credential-derived key did before.
+      sessionSecret: randomBytes(32).toString('hex'),
     };
 
     const file = authFilePath();
     try {
       fs.writeFileSync(file, JSON.stringify(updatedCred, null, 2), { mode: 0o600 });
+      cacheCredentials(updatedCred);
     } catch (err: any) {
       return res.status(500).json({ error: err.message || 'ذخیره رمز عبور جدید با خطا مواجه شد' });
     }
@@ -324,7 +476,9 @@ export function getInternalBotSecret(): string | null {
 }
 
 function isLoopback(req: Request): boolean {
-  const ip = req.ip || req.socket?.remoteAddress || '';
+  // Socket address only, never req.ip: with trust proxy enabled req.ip comes
+  // from X-Forwarded-For, which an external caller can spoof as 127.0.0.1.
+  const ip = req.socket?.remoteAddress || '';
   return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
 }
 
@@ -340,12 +494,15 @@ function verifyInternalBotHeader(req: Request): boolean {
 
 export function authGuard(req: Request, res: Response, next: NextFunction): void {
   const fullPath = req.originalUrl?.split('?')[0] || req.path;
+  // /api/telegram/test is deliberately NOT public: its only caller is the
+  // signed-in UI (TelegramBackupModal via apiFetch, which attaches the
+  // session token), and leaving it open let anyone make the server send
+  // messages with the stored bot token. The in-process bot never calls it.
   if (
     fullPath === '/health' ||
     fullPath === '/api/health' ||
     fullPath.startsWith('/auth/') ||
-    fullPath.startsWith('/api/auth/') ||
-    fullPath === '/api/telegram/test'
+    fullPath.startsWith('/api/auth/')
   ) {
     next();
     return;

@@ -33,9 +33,27 @@ export function clearStoredToken(): void {
  * Robust fetch wrapper that attaches Authorization: Bearer <token> and credentials: 'include'.
  * Does not mutate window.fetch to avoid "Cannot set property fetch of #<Window> which has only a getter".
  */
+/** Per-route client timeout. Quick calls get 60s; operations whose server
+ *  side legitimately runs for minutes (full account sync fan-out, deploys,
+ *  source upload, Telegram backup/restore) get proportionally longer so a
+ *  slow-but-working operation is never aborted client-side. */
+function timeoutForUrl(url: string): number {
+  if (url.includes('/deploy/source-upload')) return 600_000;
+  if (url.includes('/sync-projects') || url.includes('/validate-token')) return 300_000;
+  if (url.includes('/deploy/') || url.includes('/manual-update')) return 300_000;
+  if (url.includes('/telegram/backup') || url.includes('/telegram/restore')) return 180_000;
+  if (url.includes('/volume/create') || url.includes('/workspace/region')) return 180_000;
+  return 60_000;
+}
+
 export async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const token = getStoredToken();
   const opts: RequestInit = init ? { ...init } : {};
+  if (!opts.signal) {
+    const url =
+      typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    opts.signal = AbortSignal.timeout(timeoutForUrl(url));
+  }
   const headers = new Headers(
     opts.headers || (typeof input !== 'string' && !(input instanceof URL) ? (input as Request).headers : {})
   );

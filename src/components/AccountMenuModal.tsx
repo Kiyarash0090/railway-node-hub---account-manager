@@ -1,5 +1,4 @@
-import React, { useState } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
+import React, { useEffect, useRef, useState } from 'react';
 import { User, KeyRound, LogOut, ShieldCheck, X, CheckCircle2, AlertCircle, Eye, EyeOff } from 'lucide-react';
 import { changePassword, logoutAuth } from '../services/authApi';
 
@@ -15,6 +14,31 @@ export const AccountMenuModal: React.FC<AccountMenuModalProps> = ({
   username = 'admin',
 }) => {
   const [activeView, setActiveView] = useState<'menu' | 'change-password' | 'confirm-logout'>('menu');
+  // Displayed view lags activeView by the exit animation (mode="wait").
+  const [displayedView, setDisplayedView] = useState(activeView);
+  const [viewExiting, setViewExiting] = useState(false);
+  const viewSwapTimer = useRef<number | null>(null);
+  useEffect(() => {
+    if (activeView === displayedView) return;
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reduced) {
+      setDisplayedView(activeView);
+      return;
+    }
+    setViewExiting(true);
+    viewSwapTimer.current = window.setTimeout(() => {
+      viewSwapTimer.current = null;
+      setDisplayedView(activeView);
+      setViewExiting(false);
+    }, 160);
+    return () => {
+      if (viewSwapTimer.current !== null) {
+        window.clearTimeout(viewSwapTimer.current);
+        viewSwapTimer.current = null;
+      }
+    };
+  }, [activeView, displayedView]);
+  const viewAnimClass = viewExiting ? 'view-swap-exit-anim' : 'view-swap-anim';
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -108,16 +132,11 @@ export const AccountMenuModal: React.FC<AccountMenuModalProps> = ({
           </button>
         </div>
 
-        <AnimatePresence mode="wait">
+
           {/* Main View */}
-          {activeView === 'menu' && (
-            <motion.div
-              key="menu"
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -4 }}
-              transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
-              className="mt-4 space-y-3"
+          {displayedView === 'menu' && (
+            <div
+              className={`mt-4 space-y-3 ${viewAnimClass}`}
             >
               {/* Account Details Info */}
               <div className="glass-well rounded-2xl p-3.5 space-y-2">
@@ -162,19 +181,14 @@ export const AccountMenuModal: React.FC<AccountMenuModalProps> = ({
                   <span className="text-[11px] text-slate-400 group-hover:text-rose-300 transition">پایان نشست ←</span>
                 </button>
               </div>
-            </motion.div>
+            </div>
           )}
 
           {/* Change Password View */}
-          {activeView === 'change-password' && (
-            <motion.form
-              key="change-password"
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -4 }}
-              transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+          {displayedView === 'change-password' && (
+            <form
               onSubmit={handleChangePassword}
-              className="mt-4 space-y-3.5"
+              className={`mt-4 space-y-3.5 ${viewAnimClass}`}
             >
               <div className="flex items-center justify-between mb-1">
                 <span className="text-xs font-bold text-slate-100 flex items-center gap-1.5">
@@ -279,18 +293,13 @@ export const AccountMenuModal: React.FC<AccountMenuModalProps> = ({
                   انصراف
                 </button>
               </div>
-            </motion.form>
+            </form>
           )}
 
           {/* Confirm Logout View */}
-          {activeView === 'confirm-logout' && (
-            <motion.div
-              key="confirm-logout"
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -4 }}
-              transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
-              className="mt-4 space-y-4 text-center"
+          {displayedView === 'confirm-logout' && (
+            <div
+              className={`mt-4 space-y-4 text-center ${viewAnimClass}`}
             >
               <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-rose-400/30 bg-rose-500/10 text-rose-300">
                 <LogOut className="h-6 w-6" />
@@ -317,9 +326,9 @@ export const AccountMenuModal: React.FC<AccountMenuModalProps> = ({
                   انصراف
                 </button>
               </div>
-            </motion.div>
+            </div>
           )}
-        </AnimatePresence>
+
 
       </div>
     </div>

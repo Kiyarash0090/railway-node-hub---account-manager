@@ -15,9 +15,16 @@ View your app in AI Studio: https://ai.studio/apps/877c9c6b-a759-43f1-ac58-057ce
 
 1. Install dependencies:
    `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
+2. Run the app (Vite middleware + tsx server):
    `npm run dev`
+
+Production build (compiled server, no tsx/vite at runtime):
+
+```
+npm ci --include=dev
+npm run build
+npm start
+```
 
 ## Login & Server-side Data
 
@@ -33,4 +40,13 @@ View your app in AI Studio: https://ai.studio/apps/877c9c6b-a759-43f1-ac58-057ce
    - `AUTH_FILE_PATH=/data/auth.json`
    - `STATE_FILE_PATH=/data/hub-state.json`
    - `NODE_ENV=production`
-3. First visit after deploy → create username/password → done. Credentials and data survive redeploys via the volume.
+3. Build/start commands (build tooling is in `devDependencies`, so the
+   install must include them):
+   - Build: `npm ci --include=dev && npm run build`
+   - Start: `NODE_ENV=production node build/server.mjs` (direct node, so
+     SIGTERM reaches the server's state-flush handler; `npm start` runs
+     the same command for local use)
+4. First visit after deploy → create username/password → done. Credentials and data survive redeploys via the volume.
+
+Optional: `HUB_METRICS=1` logs one counters line per minute (upstream
+Railway calls, sync duration, state writes, state PUT count/bytes).

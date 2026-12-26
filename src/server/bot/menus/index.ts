@@ -29,9 +29,9 @@ import {
   findService,
   servicesOfAccount,
   listDomains,
+  listVariables,
   listVolumes,
   findAccount,
-  syncAccount,
 } from '../railway';
 import { faNum, faDate, statusEmoji, truncate, maskSecret } from '../format';
 import { readBotSettings } from '../../stateStore';
@@ -357,7 +357,14 @@ async function serviceDetailScreen(chatId: number): Promise<ScreenResult> {
   }
 
   const domains = (service.domains || []).map((d: any) => (typeof d === 'string' ? d : d.domain));
-  const vars = Object.keys(service.envVars || {});
+  // Variables are lazy (not in synced state): fetch the count on demand.
+  // A fetch failure shows '—' instead of a false zero.
+  let varsCount: string;
+  try {
+    varsCount = faNum(Object.keys(await listVariables(ref)).length);
+  } catch {
+    varsCount = '—';
+  }
 
   const lines = [
     `${statusEmoji(service.status)} ${service.name}`,
@@ -369,7 +376,7 @@ async function serviceDetailScreen(chatId: number): Promise<ScreenResult> {
     `🌐 دامنه‌ها (${faNum(domains.length)}):`,
     domains.length ? domains.slice(0, 3).map((d) => ` • ${d}`).join('\n') : ' —',
     '',
-    `🔑 متغیرها: ${faNum(vars.length)}`,
+    `🔑 متغیرها: ${varsCount}`,
     `💽 ولوم‌ها: ${faNum((findProject(ref.accountId, ref.projectId)?.volumes || []).length)}`,
     service.deploymentStatus ? `🚀 آخرین استقرار: ${service.deploymentStatus}` : '',
   ].filter(Boolean);
@@ -402,7 +409,14 @@ async function serviceVarsScreen(chatId: number): Promise<ScreenResult> {
   const service = ref ? findService(ref) : undefined;
   if (!ref || !service) return { text: 'سرویسی انتخاب نشده است.', keyboard: backKeyboard(chatId, 'service-list') };
 
-  const entries = Object.entries(service.envVars || {});
+  // Fetched live from Railway — sync no longer carries variable values.
+  let vars: Record<string, string>;
+  try {
+    vars = await listVariables(ref);
+  } catch (e: any) {
+    return { text: `خطا در خواندن متغیرها: ${e.message}`, keyboard: backKeyboard(chatId, 'service-detail') };
+  }
+  const entries = Object.entries(vars);
   const lines = [`🔑 متغیرهای ${service.name} (${faNum(entries.length)})`, ''];
   if (entries.length === 0) lines.push('متغیری ثبت نشده است.');
   for (const [k, v] of entries.slice(0, 20)) {

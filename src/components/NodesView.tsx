@@ -1,5 +1,4 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
-import { motion } from 'motion/react';
 import {
   Server,
   Plus,
@@ -28,12 +27,16 @@ import {
   ChevronDown,
 } from 'lucide-react';
 import {
-  useHub,
+  useHubData,
+  useHubUI,
   useBackHandler,
+  type DeployJobState,
   type ServiceDeployState,
   type DeployPhaseStep,
   deployPhaseFor,
 } from '../context/HubContext';
+import { SlidingPill } from './SlidingPill';
+import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { RailwayService, RailwayProject, RailwayServiceDomain, domainLabel } from '../types';
 import { buildSourceTarball, formatBytes, stripCommonRoot } from '../utils/sourceBundle';
 import {
@@ -42,7 +45,6 @@ import {
   isRailwayManagedVariable,
   readSourceSelection,
   SourceEntry,
-  withoutRailwayVariables,
 } from '../utils/sourceFiles';
 import {
   createRailwayProject,
@@ -53,16 +55,22 @@ import {
   getRailwayServiceDomains,
   deleteRailwayDomain,
   updateRailwayServiceInstance,
+  fetchRailwayServiceInstanceConfig,
+  RailwayInstanceConfig,
   createRailwayVolume,
   createRailwayEnvironment,
   uploadRailwaySource,
-  executeRailwayGraphQL,
+  getRailwayServiceVariables,
+  peekCachedServiceVariables,
+  setCachedServiceVariables,
+  invalidateServiceVariables,
   getRailwayDeploymentLogs,
   getRailwayBuildLogs,
   deleteRailwayVolume,
   getRailwayVolumeInstances,
 } from '../services/railwayApi';
 import { extractApiError } from '../utils/githubRepo';
+import { mapWithLimitSettled } from '../utils/concurrency';
 import { ServiceIcon } from './ServiceIcon';
 
 /** "۲ دقیقه پیش" for a Railway statusUpdatedAt timestamp. */
@@ -173,10 +181,555 @@ function deployLogTime(ts: any): string {
   return d.toLocaleTimeString('fa-IR');
 }
 
+
+/** 1s elapsed clock for a running deploy — a leaf so the tick re-renders
+ *  only this span, not the whole NodesView (it used to). */
+const ElapsedClock: React.FC<{ startedAt: number }> = ({ startedAt }) => {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [startedAt]);
+  const elapsed = Math.max(0, Math.floor((now - startedAt) / 1000));
+  return (
+    <span className="shrink-0 font-mono text-[10px] tabular-nums text-sky-300" dir="ltr">
+      {`${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, '0')}`}
+    </span>
+  );
+};
+
+/** Per-stage duration; ticks only for the currently-running stage. */
+const StepDuration: React.FC<{
+  liveStart?: number;
+  text: string;
+  className?: string;
+}> = ({ liveStart, text, className }) => {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!liveStart) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [liveStart]);
+  return (
+    <span className={className} dir="ltr">
+      {liveStart ? stepClock(now - liveStart) : text}
+    </span>
+  );
+};
+
+interface ServiceCardHandlers {
+  onEnv: (srv: RailwayService) => void;
+  onDomain: (srv: RailwayService) => void;
+  onBuildConfig: (srv: RailwayService) => void;
+  onVolume: (srv: RailwayService) => void;
+  onLogs: (srv: RailwayService) => void;
+  onRestart: (srv: RailwayService) => void;
+  onRedeploy: (srv: RailwayService) => void;
+  onUpdateSource: (srv: RailwayService, isManualSource: boolean) => void;
+  onStop: (srv: RailwayService) => void;
+  onStart: (srv: RailwayService) => void;
+  onDeleteClick: (srv: RailwayService) => void;
+  onLoadBuildLogs: (srv: RailwayService) => void;
+}
+
+interface ServiceCardProps {
+  srv: RailwayService;
+  idx: number;
+  accountName?: string;
+  accountColor?: string;
+  deployState: ServiceDeployState | DeployJobState | null;
+  confirmDelete: boolean;
+  buildLogEntry?: { loading?: boolean; text?: string; error?: string };
+  handlers: ServiceCardHandlers;
+}
+
+/** Memoized service card: unchanged services (identity preserved by the
+ *  per-account sync) skip re-rendering when a sibling account updates. */
+const ServiceCard = React.memo<ServiceCardProps>(
+  ({ srv, idx, accountName, accountColor, deployState, confirmDelete, buildLogEntry, handlers }) => {
+    const isHealthy = srv.status === 'healthy';
+    const isManualSource = srv.sourceKind
+      ? srv.sourceKind === 'upload'
+      : (srv.imageOrRepo || '').startsWith('source-upload') ||
+        srv.imageOrRepo === 'railway-hosted';
+    const isStopped = srv.status === 'stopped';
+    const isCrashed = srv.status === 'crashed';
+    const isDeploying = srv.status === 'deploying';
+    const isSleeping = srv.status === 'sleeping';
+
+    return (
+        <div
+            style={{ animationDelay: `${Math.min(idx, 8) * 35}ms` }}
+          className="rounded-2xl glass-panel glass-panel-hover p-4 flex flex-col justify-between max-w-full overflow-hidden item-enter"
+        >
+          <div>
+            {/* Top Bar Account & Status */}
+            <div className="flex items-center justify-between gap-1 mb-2.5">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <div
+                  className="h-2 w-2 rounded-full shrink-0 ring-1 ring-white/25"
+                  style={{ backgroundColor: accountColor || '#38BDF8' }}
+                />
+                <span className="text-[10px] text-slate-400 truncate max-w-[110px]">
+                  {accountName || 'حذف شده'}
+                </span>
+              </div>
+
+              {isHealthy && (
+                <span className="text-[10px] font-semibold text-emerald-400 shrink-0">
+                  آنلاین
+                </span>
+              )}
+              {isDeploying && (
+                <span className="text-[10px] font-semibold text-sky-400 flex items-center gap-1 shrink-0">
+                  <RotateCw className="h-2.5 w-2.5 animate-spin" />
+                  در حال بیلد
+                </span>
+              )}
+              {isStopped && (
+                <span className="text-[10px] font-medium text-slate-500 shrink-0">
+                  متوقف
+                </span>
+              )}
+              {isCrashed && (
+                <span className="text-[10px] font-bold text-rose-400 flex items-center gap-1 shrink-0">
+                  <AlertTriangle className="h-2.5 w-2.5" />
+                  خطای اجرا
+                </span>
+              )}
+              {isSleeping && (
+                <span className="text-[10px] font-semibold text-slate-400 shrink-0">
+                  خواب
+                </span>
+              )}
+            </div>
+
+            {/* Real Railway deployment status */}
+            <div className="flex items-center gap-1.5 mb-2.5 -mt-1 text-[9px] font-mono text-slate-500">
+              <span>railway:</span>
+              <span className={`font-bold ${railStatusColor(srv)}`}>
+                {srv.deploymentStopped ? 'STOPPED' : srv.deploymentStatus || '—'}
+              </span>
+              {srv.deploymentStatusAt && <span>· {railTimeAgo(srv.deploymentStatusAt)}</span>}
+            </div>
+
+            {/* Live deploy state */}
+            {(() => {
+              const cardState = deployState;
+              const railStatus = (srv.deploymentStatus || '').toUpperCase();
+              const failedOnRailway = railStatus === 'FAILED' || railStatus === 'CRASHED';
+              const buildingOnRailway = deployPhaseFor(railStatus) !== null && railStatus !== 'SUCCESS';
+              const synthesized = !cardState && (failedOnRailway || buildingOnRailway);
+
+              if (!cardState && !synthesized) return null;
+
+              const effective = cardState ?? {
+                status: (buildingOnRailway ? 'running' : 'error') as 'running' | 'error',
+                phase: buildingOnRailway
+                  ? RAILWAY_STAGE_LABELS[railStatus] || railStatus
+                  : `دیپلوی روی ریلوی شکست خورد (${railStatus})`,
+                railwayStatus: railStatus,
+                startedAt: srv.deploymentStatusAt ? new Date(srv.deploymentStatusAt).getTime() : undefined,
+              };
+
+              const isRunning = effective.status === 'running';
+              const isSuccess = effective.status === 'success';
+              const liveStatus = (effective as ServiceDeployState).railwayStatus;
+              const startedAt = (effective as ServiceDeployState).startedAt;
+
+        
+
+              const stage = liveStatus
+                ? RAILWAY_STAGE_LABELS[liveStatus] || liveStatus
+                : effective.phase;
+
+              return (
+                <div
+                  className={`mb-2.5 rounded-xl border px-2.5 py-2 ${
+                    isRunning
+                      ? 'bg-sky-500/10 border-sky-400/30'
+                      : isSuccess
+                        ? 'bg-emerald-500/10 border-emerald-400/30'
+                        : 'bg-rose-500/10 border-rose-400/30'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 text-[11px] font-medium">
+                    {isRunning ? (
+                      <RotateCw className="h-3.5 w-3.5 shrink-0 animate-spin text-sky-400" />
+                    ) : isSuccess ? (
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                    ) : (
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+                    )}
+                    <span
+                      className={`truncate flex-1 font-mono ${
+                        isRunning ? 'text-sky-200' : isSuccess ? 'text-emerald-200' : 'text-rose-200'
+                      }`}
+                      title={effective.phase}
+                    >
+                      {stage}
+                    </span>
+                    {isRunning && startedAt && <ElapsedClock startedAt={startedAt} />}
+                    {(effective as ServiceDeployState).domain && (
+                      <a
+                        href={`https://${(effective as ServiceDeployState).domain}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="font-mono text-[9px] bg-slate-100 text-slate-950 px-2 py-0.5 rounded-lg font-bold shrink-0 hover:bg-white transition"
+                      >
+                        دامنه
+                      </a>
+                    )}
+                  </div>
+                  {/* Four-stage list, mirroring Railway's deployment panel. */}
+                  {(() => {
+                    const currentPhase = deployPhaseFor(liveStatus);
+                    const stamps = (effective as ServiceDeployState).stageTimestamps || {};
+                    const finishedAt = (effective as ServiceDeployState).finishedAt;
+                    const isFailed = !isRunning && !isSuccess;
+                    const attempt = (effective as ServiceDeployState).attempt;
+
+                    // FAILED/CRASHED name no stage. The furthest stage the
+                    // build is known to have reached comes from the stamps
+                    // collected while it ran, so the list still shows where
+                    // it stopped instead of "Not started" everywhere.
+                    // The synced deployment time is the honest anchor when this session never
+      // saw the build: Railway reports when the deployment last changed state,
+      // which is the stage that just finished.
+                    const syncedAt = srv.deploymentStatusAt
+                      ? new Date(srv.deploymentStatusAt).getTime()
+                      : undefined;
+
+                    // A build that failed on Railway must have got past
+                    // initialization and into the build itself. Without
+                    // this, a failure witnessed only by sync shows every
+                    // stage as "Not started".
+                    const fallbackStamps: Partial<Record<DeployPhaseStep, number>> =
+                      isFailed && syncedAt && !stamps.init
+                        ? { init: syncedAt, build: syncedAt }
+                        : {};
+
+                    const effectiveStamps = Object.keys(stamps).length > 0 ? stamps : fallbackStamps;
+
+                    const furthestStamp = STEP_ORDER.reduce(
+                      (max, key, i) => (effectiveStamps[key] ? i : max),
+                      -1
+                    );
+                    const currentIdx = currentPhase
+                      ? STEP_ORDER.indexOf(currentPhase)
+                      : isFailed
+                        ? furthestStamp
+                        : -1;
+
+                    // Timestamps come from local observation, which only
+                    // starts when this session noticed the build. If the
+                    // first stamp is missing there is nothing honest to
+                    // show, so durations are omitted rather than guessed.
+                    const canShowTimes = !!stamps.init;
+
+                    return (
+                      <div className="mt-2 space-y-1">
+                        {attempt && attempt > 1 && (
+                          <div className="text-[10px] font-mono text-white/55" dir="ltr">
+                            Attempt #{attempt}
+                          </div>
+                        )}
+                        {DEPLOY_STEPS.map((step, i) => {
+                          const reached = currentIdx >= 0 && i <= currentIdx;
+                          const isCurrent = i === currentIdx && isRunning;
+                          const startedAtStep = effectiveStamps[step.key];
+                          const nextStepStart = STEP_ORDER[i + 1]
+                            ? effectiveStamps[STEP_ORDER[i + 1]]
+                            : undefined;
+                          const stepEnd = nextStepStart ?? (isCurrent ? undefined : finishedAt);
+                          const duration =
+                                          canShowTimes && startedAtStep && stepEnd
+                                            ? stepClock(stepEnd - startedAtStep)
+                                            : '';
+                                        // The current step's clock ticks in a leaf so the
+                                        // 1s timer never re-renders the whole view.
+                                        const liveStepStart =
+                                          isCurrent && canShowTimes && startedAtStep && !nextStepStart
+                                            ? startedAtStep
+                                            : undefined;
+
+                          // Railway itself reports no per-stage time; when
+                          // this session did not witness the stage, say so
+                          // rather than inventing a duration.
+                          const unknownTime = reached && !duration && !liveStepStart;
+
+                          // A failed build stops at the stage it died in;
+                          // the rest never ran.
+                          const failedHere = isFailed && i === currentIdx;
+                          const notStarted = currentIdx < 0 ? i > 0 : i > currentIdx;
+
+                          return (
+                            <div
+                              key={step.key}
+                              className={`flex items-center gap-2 text-[10px] font-mono ${
+                                reached
+                                  ? failedHere
+                                    ? 'text-rose-300'
+                                    : 'text-white/90'
+                                  : 'text-white/45'
+                              }`}
+                            >
+                              <span className="w-3 shrink-0 flex items-center justify-center">
+                                {isCurrent ? (
+                                  <RotateCw className="h-2.5 w-2.5 animate-spin text-white" />
+                                ) : reached && !failedHere ? (
+                                  <Check className="h-2.5 w-2.5 text-emerald-400" />
+                                ) : failedHere ? (
+                                  <AlertTriangle className="h-2.5 w-2.5 text-rose-400" />
+                                ) : (
+                                  <span className="h-2 w-2 rounded-full border border-white/30" />
+                                )}
+                              </span>
+                              <span className="truncate flex-1" dir="ltr">
+                                {step.label}
+                              </span>
+                              <StepDuration
+                                          liveStart={liveStepStart}
+                                          text={
+                                            duration ||
+                                            (unknownTime
+                                              ? '—'
+                                              : notStarted || (!reached && !isCurrent)
+                                                ? 'Not started'
+                                                : '')
+                                          }
+                                          className={`shrink-0 tabular-nums ${reached ? 'opacity-70' : 'opacity-40'}`}
+                                        />
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()}
+
+                  {/* The build's own log, kept on the card after the run
+                      fails — the banner would be gone by now. A failure
+                      this session did not start has no stored log, so it
+                      is fetched the first time the details are opened. */}
+                  {(() => {
+                    const stored = (effective as ServiceDeployState).buildLogs;
+                    const fetched = buildLogEntry;
+                    const logs = stored || fetched?.text;
+                    if (!isRunning && !logs) {
+                      return (
+                        <div className="mt-2">
+                          <button
+                            type="button"
+                            onClick={() => handlers.onLoadBuildLogs(srv)}
+                            disabled={fetched?.loading}
+                            className="flex items-center gap-1 text-[10px] font-semibold text-rose-300/80 hover:text-rose-200 disabled:opacity-60"
+                          >
+                            {fetched?.loading ? (
+                              <RotateCw className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <DownloadCloud className="h-3 w-3" />
+                            )}
+                            <span>
+                              {fetched?.loading ? 'در حال دریافت لاگ...' : 'نمایش لاگ بیلد (دلیل شکست)'}
+                            </span>
+                          </button>
+                          {fetched?.error && !fetched.loading && (
+                            <p className="mt-1 text-[10px] leading-relaxed text-white/65">{fetched.error}</p>
+                          )}
+                        </div>
+                      );
+                    }
+                    if (!logs) return null;
+                    return (
+                      <details className="mt-2 group" open={!stored && !!fetched?.text}>
+                        <summary className="cursor-pointer list-none text-[10px] font-semibold text-rose-300/80 hover:text-rose-200 flex items-center gap-1">
+                          <ChevronDown className="h-3 w-3 transition-transform group-open:rotate-180" />
+                          <span>لاگ بیلد (دلیل شکست)</span>
+                        </summary>
+                        <pre
+                          dir="ltr"
+                          className="mt-1.5 max-h-56 overflow-auto rounded-lg bg-black/60 border border-rose-400/25 p-2 text-[10px] leading-relaxed text-white/85 font-mono whitespace-pre-wrap break-words"
+                        >
+                          {logs}
+                        </pre>
+                      </details>
+                    );
+                  })()}
+                </div>
+              );
+            })()}
+
+            {/* Title & Domain */}
+            <div className="flex items-start gap-2.5 mb-3">
+              <div className="text-2xl p-2 rounded-xl bg-white/[0.04] border border-white/[0.1] shrink-0">
+                <ServiceIcon icon={srv.icon} alt={srv.name} imgClassName="h-6 w-6" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h3 className="font-extrabold text-slate-100 text-sm truncate">{srv.name}</h3>
+                <div className="text-[10px] font-mono text-slate-400 truncate mt-0.5">
+                  {srv.imageOrRepo}
+                </div>
+                {srv.domains && srv.domains.length > 0 && (
+                  <a
+                    href={`https://${domainLabel(srv.domains[0])}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-[10px] text-sky-400 hover:text-sky-300 mt-1 truncate"
+                  >
+                    <Globe className="h-2.5 w-2.5 shrink-0" />
+                    <span className="truncate">{domainLabel(srv.domains[0])}</span>
+                    {srv.domains.length > 1 && (
+                      <span className="text-slate-500 shrink-0">+{srv.domains.length - 1}</span>
+                    )}
+                    <ExternalLink className="h-2.5 w-2.5 shrink-0" />
+                  </a>
+                )}
+              </div>
+            </div>
+
+            {/* Live Metrics Gauge Bars */}
+            <div className="space-y-2.5 my-3 pt-3 border-t border-white/[0.08] text-[11px]">
+              <div>
+                <div className="flex justify-between text-slate-400 mb-1 text-[10px]">
+                  <span>مصرف CPU</span>
+                  <span className="font-mono tabular-nums text-sky-300 font-bold">{srv.cpuUsage}%</span>
+                </div>
+                <div className="h-1.5 w-full rounded-full bg-white/[0.08] overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-sky-400 transition-all duration-300"
+                    style={{ width: `${Math.min(100, srv.cpuUsage)}%` }}
+                  />
+                </div>
+              </div>
+
+              <div>
+                <div className="flex justify-between text-slate-400 mb-1 text-[10px]">
+                  <span>رم (RAM)</span>
+                  <span className="font-mono tabular-nums text-slate-200 font-bold">{srv.memoryUsage}MB / {srv.memoryLimit}MB</span>
+                </div>
+                <div className="h-1.5 w-full rounded-full bg-white/[0.08] overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-slate-300 transition-all duration-300"
+                    style={{ width: `${Math.min(100, (srv.memoryUsage / srv.memoryLimit) * 100)}%` }}
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Footer Toolbar Controls */}
+          <div className="pt-2.5 border-t border-white/[0.08] flex items-center justify-between gap-1 flex-wrap">
+            <div className="flex items-center gap-1">
+              <button
+                onClick={() => handlers.onEnv(srv)}
+                className="rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:border-white/25 hover:bg-white/[0.09] transition"
+                title="مدیریت متغیرهای محیطی (variableUpsert)"
+              >
+                <Sliders className="h-3.5 w-3.5" />
+              </button>
+              <button
+                onClick={() => handlers.onDomain(srv)}
+                className="rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:border-white/25 hover:bg-white/[0.09] transition"
+                title="تنظیم دامنه (serviceDomainCreate / customDomainCreate / delete)"
+              >
+                <Globe className="h-3.5 w-3.5" />
+              </button>
+              <button
+                onClick={() => handlers.onBuildConfig(srv)}
+                className="rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:border-white/25 hover:bg-white/[0.09] transition"
+                title="تنظیمات بیلد و نحوه اجرا (serviceInstanceUpdate)"
+              >
+                <Wrench className="h-3.5 w-3.5" />
+              </button>
+              <button
+                onClick={() => handlers.onVolume(srv)}
+                className="rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:border-white/25 hover:bg-white/[0.09] transition"
+                title="ایجاد دیسک پایدار Volume (volumeCreate)"
+              >
+                <HardDrive className="h-3.5 w-3.5" />
+              </button>
+              <button
+                onClick={() => handlers.onLogs(srv)}
+                className="rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:border-white/25 hover:bg-white/[0.09] transition"
+                title="لاگ‌های دیپلوی این سرویس (deploymentLogs)"
+              >
+                <Terminal className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1">
+              <button
+                onClick={() => handlers.onRestart(srv)}
+                className="rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:border-white/25 hover:bg-white/[0.09] transition"
+                title="ری‌استارت سرویس (deploymentRestart)"
+              >
+                <RotateCw className="h-3.5 w-3.5" />
+              </button>
+              <button
+                onClick={() => handlers.onRedeploy(srv)}
+                className="rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:border-white/25 hover:bg-white/[0.09] transition"
+                title="دیپلوی مجدد (deploymentRedeploy)"
+              >
+                <Rocket className="h-3.5 w-3.5" />
+              </button>
+              <button
+                onClick={() => handlers.onUpdateSource(srv, isManualSource)}
+                className="rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:border-white/25 hover:bg-white/[0.09] transition"
+                title={
+                  isManualSource
+                    ? 'آپدیت سرویس با آپلود سورس جدید (این سرویس ریپو/ایمیج ندارد)'
+                    : 'آپدیت دستی از آخرین سورس (ایمیج: serviceInstanceRedeploy · ریپو: serviceInstanceDeploy + latestCommit)'
+                }
+              >
+                <DownloadCloud className="h-3.5 w-3.5" />
+              </button>
+
+              {isHealthy ? (
+                <button
+                  onClick={() => handlers.onStop(srv)}
+                  className="rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-rose-400 hover:border-rose-400/35 transition"
+                  title="توقف سرویس (deploymentStop)"
+                >
+                  <Square className="h-3.5 w-3.5 fill-current" />
+                </button>
+              ) : (
+                <button
+                  onClick={() => handlers.onStart(srv)}
+                  className="rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-emerald-400 hover:bg-emerald-500/15 hover:border-emerald-400/35 transition"
+                  title="روشن کردن سرویس (deploymentRestart)"
+                >
+                  <Play className="h-3.5 w-3.5 fill-current" />
+                </button>
+              )}
+
+              <button
+                onClick={() => handlers.onDeleteClick(srv)}
+                className={
+                  confirmDelete
+                    ? 'rounded-lg border border-rose-400/60 bg-rose-500/20 p-1.5 text-rose-200 transition'
+                    : 'rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-rose-400 hover:border-rose-400/35 transition'
+                }
+                title={
+                  confirmDelete
+                    ? 'کلیک دوباره = حذف قطعی از ریلوی'
+                    : 'حذف سرویس (serviceDelete)'
+                }
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+
+        </div>
+    );
+  }
+);
+
 export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
   const {
     accounts,
-    activeAccountId,
     allServices,
     restartService,
     redeployService,
@@ -184,7 +737,6 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
     stopService,
     startService,
     deleteService,
-    setActiveTab,
     addLog,
     deletedVolumeIds,
     markVolumeDeleted,
@@ -196,7 +748,8 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
     deployJob,
     serviceDeployStates,
     setServiceDeployState,
-  } = useHub();
+  } = useHubData();
+  const { activeAccountId, setActiveTab } = useHubUI();
 
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
@@ -207,9 +760,29 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   // Build log pulled onto a failed service's card (keyed by service id).
-  const [cardBuildLogs, setCardBuildLogs] = useState<
+  // Capped: only the most recently fetched few are kept, so expanding many
+  // failed cards over a long session cannot grow this without bound. The
+  // visible (most recent) entries are always retained.
+  const [cardBuildLogs, setCardBuildLogsState] = useState<
     Record<string, { loading?: boolean; text?: string; error?: string }>
   >({});
+  const setCardBuildLogs = useCallback(
+    (
+      updater: (
+        prev: Record<string, { loading?: boolean; text?: string; error?: string }>
+      ) => Record<string, { loading?: boolean; text?: string; error?: string }>
+    ) => {
+      setCardBuildLogsState((prev) => {
+        const next = updater(prev);
+        const keys = Object.keys(next);
+        if (keys.length <= 8) return next;
+        const trimmed: typeof next = {};
+        for (const k of keys.slice(-8)) trimmed[k] = next[k];
+        return trimmed;
+      });
+    },
+    []
+  );
   // Which stream the deploy-logs modal is showing.
   const [logSource, setLogSource] = useState<'runtime' | 'build'>('runtime');
 
@@ -232,19 +805,8 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
   const updateFolderRef = useRef<HTMLInputElement>(null);
   const updateZipRef = useRef<HTMLInputElement>(null);
 
-  // Ticks once a second only while some card is actively building, so the
-  // elapsed timer on those cards advances without re-rendering the view.
-  const [nowTick, setNowTick] = useState(() => Date.now());
-  const hasRunningDeploy = useMemo(
-    () => Object.values(serviceDeployStates).some((s) => s.status === 'running'),
-    [serviceDeployStates]
-  );
-  useEffect(() => {
-    if (!hasRunningDeploy) return;
-    setNowTick(Date.now());
-    const timer = window.setInterval(() => setNowTick(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [hasRunningDeploy]);
+  // The 1s deploy clocks live in leaf components on the cards
+  // (ElapsedClock/StepDuration) so ticking never re-renders this view.
 
   const flashCardToast = (kind: 'ok' | 'error', text: string) => {
     setCardActionToast({ kind, text });
@@ -262,35 +824,20 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
     else flashCardToast('error', res.error || 'عملیات روی ریلوی انجام نشد.');
   };
 
-  /** Reads the service's real variables from Railway (the local copy can lag
-   *  behind anything set in the dashboard). Silent on failure: the form then
+  /** Reads the service's real variables from Railway via the lazy variables
+   *  endpoint (sync no longer carries them). Silent on failure: the form then
    *  keeps whatever it already had. */
   const loadServiceVariables = async (srv: RailwayService) => {
     const acc = accountForService(srv);
     if (!acc?.token) return;
-    try {
-      const res = await executeRailwayGraphQL(
-        acc.token,
-        `query Vars($projectId: String!, $environmentId: String!, $serviceId: String!) {
-           variables(projectId: $projectId, environmentId: $environmentId, serviceId: $serviceId)
-         }`,
-        {
-          projectId: srv.projectId,
-          environmentId: acc.projects.find((p) => p.id === srv.projectId)?.defaultEnvironmentId || '',
-          serviceId: srv.id,
-        }
-      );
-      const vars = res?.data?.variables;
-      if (vars && typeof vars === 'object' && !Array.isArray(vars)) {
-        // Railway's own RAILWAY_* values are dropped: they are shown as
-        // "added by Railway" and must never be sent back.
-        setUpdateVars((prev) => ({
-          ...withoutRailwayVariables(vars as Record<string, string>),
-          ...prev,
-        }));
-      }
-    } catch {
-      // Non-fatal: the form still works with what it has.
+    const res = await getRailwayServiceVariables({
+      token: acc.token,
+      projectId: srv.projectId,
+      serviceId: srv.id,
+      environmentId: acc.projects.find((p) => p.id === srv.projectId)?.defaultEnvironmentId || undefined,
+    });
+    if (res.variables) {
+      setUpdateVars((prev) => ({ ...res.variables, ...prev }));
     }
   };
 
@@ -362,8 +909,10 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
       );
       if (varEntries.length > 0) {
         const targetProject = acc.projects.find((p) => p.id === srv.projectId);
-        for (const [name, value] of varEntries) {
-          await upsertRailwayVariable({
+        // Bounded concurrency (≤4): variables are independent upserts.
+        // Every entry is attempted; failures are named instead of swallowed.
+        const results = await mapWithLimitSettled(varEntries, 4, async ([name, value]) => {
+          const res = await upsertRailwayVariable({
             token: acc.token,
             projectId: srv.projectId,
             environmentId: targetProject?.defaultEnvironmentId,
@@ -373,6 +922,23 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
             // The upload above already queued the build; a second one per
             // variable would restart it repeatedly.
             skipDeploys: true,
+          });
+          const apiError = extractApiError(res, '');
+          if (apiError) throw new Error(apiError);
+          if (res?.data?.variableUpsert === false) {
+            throw new Error('ریلوی ثبت این متغیر را تأیید نکرد.');
+          }
+        });
+        invalidateServiceVariables(srv.id);
+        const failedNames = results
+          .map((r, i) => (r.status === 'rejected' ? varEntries[i][0] : null))
+          .filter(Boolean) as string[];
+        if (failedNames.length > 0) {
+          flashCardToast('error', `ثبت این متغیرها ناموفق بود: ${failedNames.join('، ')}`);
+          addLog({
+            level: 'error',
+            serviceName: srv.name,
+            message: `[VAR_UPSERT_FAILED] ${failedNames.join(', ')}`,
           });
         }
       }
@@ -411,6 +977,14 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
     () => (selectedEnvServiceId ? allServices.find((s) => s.id === selectedEnvServiceId) ?? null : null),
     [selectedEnvServiceId, allServices]
   );
+  // Lazy variables for the open modal: fetched on open (bounded cache in
+  // railwayApi), never read from synced/persisted state.
+  const [envVarsView, setEnvVarsView] = useState<{
+    serviceId: string;
+    vars: Record<string, string> | null;
+    loading: boolean;
+    error: string | null;
+  }>({ serviceId: '', vars: null, loading: false, error: null });
   const [varKeyInput, setVarKeyInput] = useState('');
   const [varValInput, setVarValInput] = useState('');
   const [skipDeploysToggle, setSkipDeploysToggle] = useState(true);
@@ -425,14 +999,20 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
   const [domainError, setDomainError] = useState<string | null>(null);
   const [dnsRecordsInfo, setDnsRecordsInfo] = useState<any[] | null>(null);
 
-  // 3. Build & Run Config Modal State
+  // 3. Build & Run Config Modal State. Fields start empty and are filled
+  // from Railway when the modal opens — never from client-side defaults,
+  // which saving untouched would write over the service's real config.
   const [selectedBuildConfigService, setSelectedBuildConfigService] = useState<RailwayService | null>(null);
-  const [builder, setBuilder] = useState('NIXPACKS');
-  const [buildCommand, setBuildCommand] = useState('npm run build');
-  const [startCommand, setStartCommand] = useState('npm start');
+  const [builder, setBuilder] = useState('');
+  const [buildCommand, setBuildCommand] = useState('');
+  const [startCommand, setStartCommand] = useState('');
   const [rootDirectory, setRootDirectory] = useState('');
-  const [healthcheckPath, setHealthcheckPath] = useState('/health');
+  const [healthcheckPath, setHealthcheckPath] = useState('');
   const [isSavingConfig, setIsSavingEnvConfig] = useState(false);
+  const [buildConfigLoading, setBuildConfigLoading] = useState(false);
+  const [buildConfigError, setBuildConfigError] = useState<string | null>(null);
+  // Snapshot of what Railway reported; save sends only fields that changed.
+  const loadedBuildConfigRef = useRef<RailwayInstanceConfig | null>(null);
 
   // 4. Volume Modal State
   const [selectedVolumeService, setSelectedVolumeService] = useState<RailwayService | null>(null);
@@ -530,6 +1110,9 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
     setSelectedProjectId(allProjects[0].id);
   }, [allProjects, selectedProjectId]);
 
+  const debouncedSearchQuery = useDebouncedValue(searchQuery);
+  const accountById = useMemo(() => new Map(accounts.map((a) => [a.id, a])), [accounts]);
+
   // Filtered Services List
   const filteredServices = useMemo(() => {
     return allServices.filter((srv) => {
@@ -543,15 +1126,15 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
         return false;
       }
       if (
-        searchQuery &&
-        !srv.name.toLowerCase().includes(searchQuery.toLowerCase()) &&
-        !srv.imageOrRepo.toLowerCase().includes(searchQuery.toLowerCase())
+        debouncedSearchQuery &&
+        !srv.name.toLowerCase().includes(debouncedSearchQuery.toLowerCase()) &&
+        !srv.imageOrRepo.toLowerCase().includes(debouncedSearchQuery.toLowerCase())
       ) {
         return false;
       }
       return true;
     });
-  }, [allServices, activeAccountId, selectedProjectId, statusFilter, searchQuery]);
+  }, [allServices, activeAccountId, selectedProjectId, statusFilter, debouncedSearchQuery]);
 
   // Handle Project Creation
   const handleCreateProjectSubmit = async (e: React.FormEvent) => {
@@ -562,7 +1145,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
     setIsCreatingProject(true);
 
     try {
-      const res = await createRailwayProject(targetAccount.token, newProjectName.trim(), newProjectDesc.trim());
+      const res = await createRailwayProject(targetAccount.token, newProjectName.trim(), newProjectDesc.trim(), targetAccount.workspaceId);
 
       // The server returns our own limit error (403) or the raw Railway GraphQL errors.
       if (res.error || res.errors?.length) {
@@ -627,6 +1210,64 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
   const atProjectLimit =
     !!targetAccount?.projectLimit && liveProjectsCount >= targetAccount.projectLimit;
 
+  /** Fetches the open modal's variables from Railway (cache-aware; force
+   *  bypasses the cache for the manual refresh button). On failure the
+   *  previous/cached list stays visible with an error note — never a
+   *  false-empty list. */
+  const loadEnvVars = async (service: RailwayService, force = false) => {
+    const owner = accountForService(service);
+    if (!owner?.token) {
+      setEnvVarsView({
+        serviceId: service.id,
+        vars: peekCachedServiceVariables(service.id),
+        loading: false,
+        error: 'توکن ریلوی برای اکانت این سرویس ثبت نشده است.',
+      });
+      return;
+    }
+    setEnvVarsView((prev) => ({
+      serviceId: service.id,
+      vars:
+        prev.serviceId === service.id && prev.vars
+          ? prev.vars
+          : peekCachedServiceVariables(service.id),
+      loading: true,
+      error: null,
+    }));
+    const res = await getRailwayServiceVariables(
+      {
+        token: owner.token,
+        projectId: service.projectId,
+        serviceId: service.id,
+        environmentId: resolveServiceEnvId(service) || undefined,
+      },
+      { force }
+    );
+    setEnvVarsView((prev) => {
+      if (prev.serviceId !== service.id) return prev; // modal moved on
+      if (res.variables) {
+        return { serviceId: service.id, vars: res.variables, loading: false, error: null };
+      }
+      return {
+        serviceId: service.id,
+        vars: prev.vars ?? peekCachedServiceVariables(service.id),
+        loading: false,
+        error: res.error || 'دریافت متغیرها از ریلوی ناموفق بود.',
+      };
+    });
+  };
+
+  // Opening the variables modal loads that service's variables lazily.
+  useEffect(() => {
+    if (selectedEnvService) void loadEnvVars(selectedEnvService);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedEnvServiceId]);
+
+  const displayedEnvVars: Record<string, string> | null =
+    selectedEnvService && envVarsView.serviceId === selectedEnvService.id
+      ? envVarsView.vars
+      : null;
+
   // Handle Variable Upsert (variableUpsert)
   const handleAddVariable = async () => {
     if (!selectedEnvService || !varKeyInput.trim()) return;
@@ -667,7 +1308,14 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
         throw new Error('ریلوی ثبت این متغیر را تأیید نکرد.');
       }
 
-      applyServiceVars(selectedEnvService.id, { ...(selectedEnvService.envVars || {}), [k]: v });
+      if (displayedEnvVars) {
+        const nextVars = { ...displayedEnvVars, [k]: v };
+        setCachedServiceVariables(selectedEnvService.id, nextVars);
+        setEnvVarsView({ serviceId: selectedEnvService.id, vars: nextVars, loading: false, error: null });
+      } else {
+        invalidateServiceVariables(selectedEnvService.id);
+        void loadEnvVars(selectedEnvService, true);
+      }
       addLog({
         level: 'info',
         serviceName: selectedEnvService.name,
@@ -682,17 +1330,6 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
       setIsSavingVar(false);
     }
   };
-
-  /** Writes a variables map onto one service in local hub state. */
-  const applyServiceVars = (serviceId: string, vars: Record<string, string>) => {
-    accounts.forEach((acc) => {
-      const updatedProjects = acc.projects.map((p) => ({
-        ...p,
-        services: p.services.map((s) => (s.id === serviceId ? { ...s, envVars: vars } : s)),
-      }));
-      updateAccount(acc.id, { projects: updatedProjects });
-    });
-    }
 
   // Handle Variable Delete (variableDelete)
   const handleDeleteVariable = async (keyToDelete: string) => {
@@ -715,9 +1352,15 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
       const apiError = extractApiError(res, '');
       if (apiError) throw new Error(apiError);
 
-      const updatedVars = { ...(selectedEnvService.envVars || {}) };
-      delete updatedVars[keyToDelete];
-      applyServiceVars(selectedEnvService.id, updatedVars);
+      if (displayedEnvVars) {
+        const updatedVars = { ...displayedEnvVars };
+        delete updatedVars[keyToDelete];
+        setCachedServiceVariables(selectedEnvService.id, updatedVars);
+        setEnvVarsView({ serviceId: selectedEnvService.id, vars: updatedVars, loading: false, error: null });
+      } else {
+        invalidateServiceVariables(selectedEnvService.id);
+        void loadEnvVars(selectedEnvService, true);
+      }
 
       addLog({
         level: 'warn',
@@ -895,12 +1538,19 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
 
   /** Pulls live domains from Railway for the open modal's service. */
   const handleRefreshDomains = async () => {
-    if (!selectedDomainService || !targetAccount) return;
+    if (!selectedDomainService) return;
+    // Owner account's token — in 'all' view targetAccount is just the first
+    // account, which Railway rejects for another account's service.
+    const owner = accountForService(selectedDomainService);
+    if (!owner?.token) {
+      setDomainError('توکن ریلوی برای اکانت این سرویس ثبت نشده است.');
+      return;
+    }
     setIsRefreshingDomains(true);
     setDomainError(null);
     try {
       const res = await getRailwayServiceDomains({
-        token: targetAccount.token,
+        token: owner.token,
         projectId: selectedDomainService.projectId,
         serviceId: selectedDomainService.id,
         environmentId: resolveServiceEnvId(selectedDomainService) || undefined,
@@ -931,14 +1581,19 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
 
   /** Deletes a domain on Railway (serviceDomainDelete / customDomainDelete). */
   const handleDeleteDomain = async (dom: RailwayServiceDomain) => {
-    if (!selectedDomainService || !targetAccount) return;
+    if (!selectedDomainService) return;
+    const owner = accountForService(selectedDomainService);
+    if (!owner?.token) {
+      setDomainError('توکن ریلوی برای اکانت این سرویس ثبت نشده است.');
+      return;
+    }
     if (!window.confirm(`دامنه «${dom.domain}» از ریلوی حذف شود؟`)) return;
 
     setIsCreatingDomain(true);
     setDomainError(null);
     try {
       const res = await deleteRailwayDomain({
-        token: targetAccount.token,
+        token: owner.token,
         id: dom.id,
         kind: dom.kind,
       });
@@ -965,14 +1620,23 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
 
   // Handle Free Subdomain Creation (*.up.railway.app)
   const handleCreateFreeSubdomain = async () => {
-    if (!selectedDomainService || !targetAccount) return;
+    if (!selectedDomainService) return;
+    const owner = accountForService(selectedDomainService);
+    if (!owner?.token) {
+      setDomainError('توکن ریلوی برای اکانت این سرویس ثبت نشده است.');
+      return;
+    }
+    if (!Number.isInteger(targetPortInput) || targetPortInput < 1 || targetPortInput > 65535) {
+      setDomainError('پورت مقصد باید عددی بین ۱ تا ۶۵۵۳۵ باشد.');
+      return;
+    }
     setIsCreatingDomain(true);
     setDomainError(null);
 
     try {
       const envId = resolveServiceEnvId(selectedDomainService);
       const res = await createRailwaySubdomain({
-        token: targetAccount.token,
+        token: owner.token,
         projectId: selectedDomainService.projectId,
         environmentId: envId || undefined,
         serviceId: selectedDomainService.id,
@@ -1007,14 +1671,23 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
 
   // Handle Custom Domain Attachment (customDomainCreate)
   const handleCreateCustomDomain = async () => {
-    if (!selectedDomainService || !customDomainInput.trim() || !targetAccount) return;
+    if (!selectedDomainService || !customDomainInput.trim()) return;
+    const owner = accountForService(selectedDomainService);
+    if (!owner?.token) {
+      setDomainError('توکن ریلوی برای اکانت این سرویس ثبت نشده است.');
+      return;
+    }
+    if (!Number.isInteger(targetPortInput) || targetPortInput < 1 || targetPortInput > 65535) {
+      setDomainError('پورت مقصد باید عددی بین ۱ تا ۶۵۵۳۵ باشد.');
+      return;
+    }
     setIsCreatingDomain(true);
     setDomainError(null);
 
     try {
       const envId = resolveServiceEnvId(selectedDomainService);
       const res = await createRailwayCustomDomain({
-        token: targetAccount.token,
+        token: owner.token,
         projectId: selectedDomainService.projectId,
         environmentId: envId || undefined,
         serviceId: selectedDomainService.id,
@@ -1047,29 +1720,89 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
     }
   };
 
-  // Handle Build/Run Config Update (serviceInstanceUpdate)
-  const handleSaveInstanceConfig = async () => {
-    if (!selectedBuildConfigService || !targetAccount) return;
-    setIsSavingEnvConfig(true);
+  // Open the build/run config modal with the service's CURRENT settings
+  // fetched from Railway. Save stays disabled until they load, so defaults
+  // can never be written over a real config by accident.
+  const openBuildConfig = async (srv: RailwayService) => {
+    setSelectedBuildConfigService(srv);
+    setBuilder('');
+    setBuildCommand('');
+    setStartCommand('');
+    setRootDirectory('');
+    setHealthcheckPath('');
+    setBuildConfigError(null);
+    loadedBuildConfigRef.current = null;
+    const owner = accountForService(srv);
+    if (!owner?.token) {
+      setBuildConfigError('توکن ریلوی برای اکانت این سرویس ثبت نشده است.');
+      return;
+    }
+    setBuildConfigLoading(true);
+    const res = await fetchRailwayServiceInstanceConfig({
+      token: owner.token,
+      projectId: srv.projectId,
+      serviceId: srv.id,
+      environmentId: resolveServiceEnvId(srv) || undefined,
+    });
+    setBuildConfigLoading(false);
+    if (!res.config) {
+      setBuildConfigError(res.error || 'خواندن تنظیمات فعلی از ریلوی ناموفق بود.');
+      return;
+    }
+    loadedBuildConfigRef.current = res.config;
+    setBuilder(res.config.builder || '');
+    setBuildCommand(res.config.buildCommand || '');
+    setStartCommand(res.config.startCommand || '');
+    setRootDirectory(res.config.rootDirectory || '');
+    setHealthcheckPath(res.config.healthcheckPath || '');
+  };
 
-    await updateRailwayServiceInstance({
-      token: targetAccount.token,
+  // Handle Build/Run Config Update (serviceInstanceUpdate). Only changed
+  // fields are sent (empty string clears a field), and a Railway error is
+  // shown in the modal instead of closing it as if the save worked.
+  const handleSaveInstanceConfig = async () => {
+    if (!selectedBuildConfigService) return;
+    const owner = accountForService(selectedBuildConfigService);
+    if (!owner?.token) {
+      setBuildConfigError('توکن ریلوی برای اکانت این سرویس ثبت نشده است.');
+      return;
+    }
+    const loaded = loadedBuildConfigRef.current;
+    if (!loaded) return; // current config never loaded; nothing safe to save
+
+    const changes: Record<string, string> = {};
+    if (builder !== (loaded.builder || '')) changes.builder = builder;
+    if (buildCommand.trim() !== (loaded.buildCommand || '')) changes.buildCommand = buildCommand.trim();
+    if (startCommand.trim() !== (loaded.startCommand || '')) changes.startCommand = startCommand.trim();
+    if (rootDirectory.trim() !== (loaded.rootDirectory || '')) changes.rootDirectory = rootDirectory.trim();
+    if (healthcheckPath.trim() !== (loaded.healthcheckPath || '')) changes.healthcheckPath = healthcheckPath.trim();
+    if (Object.keys(changes).length === 0) {
+      setSelectedBuildConfigService(null);
+      return;
+    }
+
+    setIsSavingEnvConfig(true);
+    setBuildConfigError(null);
+    const res = await updateRailwayServiceInstance({
+      token: owner.token,
       serviceId: selectedBuildConfigService.id,
       environmentId: resolveServiceEnvId(selectedBuildConfigService) || undefined,
-      builder,
-      buildCommand,
-      startCommand,
-      rootDirectory,
-      healthcheckPath,
+      ...changes,
     });
+    setIsSavingEnvConfig(false);
+
+    const apiError = extractApiError(res, '');
+    if (apiError) {
+      setBuildConfigError(`ذخیره در ریلوی ناموفق بود: ${apiError}`);
+      return;
+    }
 
     addLog({
       level: 'info',
       serviceName: selectedBuildConfigService.name,
-      message: `[BUILD_CONFIG_UPDATED] Builder set to ${builder}, startCommand: "${startCommand}".`,
+      message: `[BUILD_CONFIG_UPDATED] ${Object.keys(changes).join(', ')} updated on Railway.`,
     });
-
-    setIsSavingEnvConfig(false);
+    flashCardToast('ok', 'تنظیمات بیلد و اجرا در ریلوی ذخیره شد.');
     setSelectedBuildConfigService(null);
   };
 
@@ -1078,11 +1811,16 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
   // wrong/missing one with a bare `Not Authorized`, so the server resolves it
   // from the service's own deployment. Only the environment UUID is needed.
   const handleCreateVolumeSubmit = async () => {
-    if (!selectedVolumeService || !targetAccount) return;
+    if (!selectedVolumeService) return;
+    const owner = accountForService(selectedVolumeService);
+    if (!owner?.token) {
+      flashCardToast('error', 'توکن ریلوی برای اکانت این سرویس ثبت نشده است.');
+      return;
+    }
     setIsCreatingVolume(true);
 
     const res = await createRailwayVolume({
-      token: targetAccount.token,
+      token: owner.token,
       projectId: selectedVolumeService.projectId,
       environmentId: resolveServiceEnvId(selectedVolumeService) || undefined,
       serviceId: selectedVolumeService.id,
@@ -1176,7 +1914,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
         message: `[VOLUME_DELETED] Volume ${volumeId} deleted — its data is gone.`,
       });
       flashCardToast('ok', 'Volume روی ریلوی حذف شد.');
-      await syncAccountProjects(acc.id);
+      await syncAccountProjects(acc.id, { trailing: true });
     } catch (e: any) {
       const message = e.message || 'حذف Volume روی ریلوی انجام نشد.';
       setVolumeError(message);
@@ -1186,6 +1924,64 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
       setConfirmDeleteVolumeId(null);
     }
   };
+
+  // Stable handler bundle for memoized cards; delegates to latest closures.
+  const cardHandlersRef = useRef<ServiceCardHandlers>(null as unknown as ServiceCardHandlers);
+  cardHandlersRef.current = {
+    onEnv: (srv) => setSelectedEnvService(srv.id),
+    onDomain: (srv) => {
+      setSelectedDomainService(srv);
+      const firstPort = (srv.domains || []).find((d) => d.targetPort)?.targetPort;
+      if (firstPort) setTargetPortInput(Number(firstPort));
+    },
+    onBuildConfig: (srv) => void openBuildConfig(srv),
+    onVolume: (srv) => setSelectedVolumeService(srv),
+    onLogs: (srv) => void openDeployLogs(srv),
+    onRestart: (srv) => void runCardAction(srv, restartService, 'درخواست ری‌استارت به ریلوی ارسال شد.'),
+    onRedeploy: (srv) => void runCardAction(srv, redeployService, 'دیپلوی مجدد در ریلوی صف شد.'),
+    onUpdateSource: (srv, isManualSource) => {
+      if (isManualSource) {
+        setSourceUpdateService(srv);
+        setUpdateSourceEntries(null);
+        setUpdateSourceLabel('');
+        setUpdateSourceError(null);
+        setUpdateDetectedEnv({ vars: {}, fileName: null });
+        setUpdateVars({ ...(peekCachedServiceVariables(srv.id) || {}) });
+        void loadServiceVariables(srv);
+      } else {
+        void runCardAction(srv, updateSourceService, 'آپدیت از آخرین سورس در ریلوی صف شد.');
+      }
+    },
+    onStop: (srv) => void runCardAction(srv, stopService, 'سرویس روی ریلوی متوقف شد.'),
+    onStart: (srv) => void runCardAction(srv, startService, 'روشن کردن سرویس در ریلوی ارسال شد.'),
+    onDeleteClick: (srv) => {
+      if (confirmDeleteId !== srv.id) {
+        setConfirmDeleteId(srv.id);
+        setTimeout(() => setConfirmDeleteId((cur) => (cur === srv.id ? null : cur)), 3000);
+        return;
+      }
+      setConfirmDeleteId(null);
+      void runCardAction(srv, deleteService, 'سرویس روی ریلوی حذف شد.');
+    },
+    onLoadBuildLogs: (srv) => void loadCardBuildLogs(srv),
+  };
+  const cardHandlers = useMemo<ServiceCardHandlers>(
+    () => ({
+      onEnv: (srv) => cardHandlersRef.current.onEnv(srv),
+      onDomain: (srv) => cardHandlersRef.current.onDomain(srv),
+      onBuildConfig: (srv) => cardHandlersRef.current.onBuildConfig(srv),
+      onVolume: (srv) => cardHandlersRef.current.onVolume(srv),
+      onLogs: (srv) => cardHandlersRef.current.onLogs(srv),
+      onRestart: (srv) => cardHandlersRef.current.onRestart(srv),
+      onRedeploy: (srv) => cardHandlersRef.current.onRedeploy(srv),
+      onUpdateSource: (srv, m) => cardHandlersRef.current.onUpdateSource(srv, m),
+      onStop: (srv) => cardHandlersRef.current.onStop(srv),
+      onStart: (srv) => cardHandlersRef.current.onStart(srv),
+      onDeleteClick: (srv) => cardHandlersRef.current.onDeleteClick(srv),
+      onLoadBuildLogs: (srv) => cardHandlersRef.current.onLoadBuildLogs(srv),
+    }),
+    []
+  );
 
   return (
     <div className="space-y-5 pb-20 lg:pb-8 w-full max-w-full overflow-hidden">
@@ -1204,7 +2000,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
 
         <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
           <button
-            onClick={() => syncAccountProjects(activeAccountId)}
+            onClick={() => { invalidateServiceVariables(); void syncAccountProjects(activeAccountId); }}
             disabled={isSyncingProjects}
             className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 rounded-xl border border-white/[0.12] bg-white/[0.04] px-3 py-2 text-xs font-semibold text-slate-200 hover:text-white hover:border-white/25 hover:bg-white/[0.08] transition disabled:opacity-50 btn-press"
             title="فراخوانی تمام پروژه‌ها و سرویس‌های ساخته‌شده مستقیم در اکانت ریلیوی"
@@ -1224,13 +2020,18 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
       </div>
 
       {/* Projects Ribbon Bar */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-1 max-w-full no-scrollbar">
+      <SlidingPill
+        activeKey={selectedProjectId}
+        pillClassName="rounded-xl bg-slate-100"
+        className="flex items-center gap-2 overflow-x-auto pb-1 max-w-full no-scrollbar"
+      >
         <span className="text-xs font-semibold text-slate-400 shrink-0">پروژه‌ها:</span>
         {allProjects.map((proj) => {
           const isSelected = selectedProjectId === proj.id;
           return (
             <button
               key={proj.id}
+              data-pill-key={proj.id}
               onClick={() => setSelectedProjectId(proj.id)}
               className={`relative rounded-xl px-3 py-1.5 text-xs shrink-0 transition flex items-center gap-1.5 border btn-press ${
                 isSelected
@@ -1238,13 +2039,6 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                   : 'bg-white/[0.03] border-white/[0.1] text-slate-300 hover:border-white/25 hover:text-white font-medium'
               }`}
             >
-              {isSelected && (
-                <motion.span
-                  layoutId="nodes-project-pill"
-                  transition={{ type: 'spring', stiffness: 460, damping: 36 }}
-                  className="absolute inset-0 rounded-xl bg-slate-100"
-                />
-              )}
               <span className="relative z-10">{proj.name}</span>
               <span className={`relative z-10 text-[10px] ${isSelected ? 'text-slate-600' : 'text-slate-500'}`}>
                 · ریلوی
@@ -1266,7 +2060,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
             </button>
           );
         })}
-      </div>
+      </SlidingPill>
 
       {/* Selected Project Detailed Info Card */}
       {selectedProject && (
@@ -1320,9 +2114,12 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
 
             <button
               onClick={() => {
-                if (targetAccount) {
+                // Owner account of the project — in 'all' view targetAccount
+                // may be a different account than the project's.
+                const ownerId = selectedProject.accountId || targetAccount?.id;
+                if (ownerId) {
                   if (window.confirm(`آیا از حذف پروژه "${selectedProject.name}" اطمینان دارید؟`)) {
-                    deleteProject(targetAccount.id, selectedProject.id).then((res) => {
+                    deleteProject(ownerId, selectedProject.id).then((res) => {
                       if (res.success) setSelectedProjectId('all');
                     });
                   }
@@ -1387,505 +2184,22 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5 max-w-full overflow-hidden">
           {filteredServices.map((srv, idx) => {
-            const parentAccount = accounts.find((a) => a.id === srv.accountId);
-            const isHealthy = srv.status === 'healthy';
-            const isManualSource =
-              srv.sourceKind
-                ? srv.sourceKind === 'upload'
-                : (srv.imageOrRepo || '').startsWith('source-upload') ||
-                  srv.imageOrRepo === 'railway-hosted';
-            const isStopped = srv.status === 'stopped';
-            const isCrashed = srv.status === 'crashed';
-            const isDeploying = srv.status === 'deploying';
-            const isSleeping = srv.status === 'sleeping';
-
+            const parentAccount = accountById.get(srv.accountId);
             return (
-              <div
+              <ServiceCard
                 key={srv.id}
-                style={{ animationDelay: `${Math.min(idx, 8) * 35}ms` }}
-                className="rounded-2xl glass-panel glass-panel-hover p-4 flex flex-col justify-between max-w-full overflow-hidden item-enter"
-              >
-                <div>
-                  {/* Top Bar Account & Status */}
-                  <div className="flex items-center justify-between gap-1 mb-2.5">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <div
-                        className="h-2 w-2 rounded-full shrink-0 ring-1 ring-white/25"
-                        style={{ backgroundColor: parentAccount?.color || '#38BDF8' }}
-                      />
-                      <span className="text-[10px] text-slate-400 truncate max-w-[110px]">
-                        {parentAccount?.name || 'حذف شده'}
-                      </span>
-                    </div>
-
-                    {isHealthy && (
-                      <span className="text-[10px] font-semibold text-emerald-400 shrink-0">
-                        آنلاین
-                      </span>
-                    )}
-                    {isDeploying && (
-                      <span className="text-[10px] font-semibold text-sky-400 flex items-center gap-1 shrink-0">
-                        <RotateCw className="h-2.5 w-2.5 animate-spin" />
-                        در حال بیلد
-                      </span>
-                    )}
-                    {isStopped && (
-                      <span className="text-[10px] font-medium text-slate-500 shrink-0">
-                        متوقف
-                      </span>
-                    )}
-                    {isCrashed && (
-                      <span className="text-[10px] font-bold text-rose-400 flex items-center gap-1 shrink-0">
-                        <AlertTriangle className="h-2.5 w-2.5" />
-                        خطای اجرا
-                      </span>
-                    )}
-                    {isSleeping && (
-                      <span className="text-[10px] font-semibold text-slate-400 shrink-0">
-                        خواب
-                      </span>
-                    )}
-                  </div>
-
-                  {/* Real Railway deployment status */}
-                  <div className="flex items-center gap-1.5 mb-2.5 -mt-1 text-[9px] font-mono text-slate-500">
-                    <span>railway:</span>
-                    <span className={`font-bold ${railStatusColor(srv)}`}>
-                      {srv.deploymentStopped ? 'STOPPED' : srv.deploymentStatus || '—'}
-                    </span>
-                    {srv.deploymentStatusAt && <span>· {railTimeAgo(srv.deploymentStatusAt)}</span>}
-                  </div>
-
-                  {/* Live deploy state */}
-                  {(() => {
-                    const cardState = serviceDeployStates[srv.id] || (deployJob?.serviceId === srv.id ? deployJob : null);
-                    const railStatus = (srv.deploymentStatus || '').toUpperCase();
-                    const failedOnRailway = railStatus === 'FAILED' || railStatus === 'CRASHED';
-                    const buildingOnRailway = deployPhaseFor(railStatus) !== null && railStatus !== 'SUCCESS';
-                    const synthesized = !cardState && (failedOnRailway || buildingOnRailway);
-
-                    if (!cardState && !synthesized) return null;
-
-                    const effective = cardState ?? {
-                      status: (buildingOnRailway ? 'running' : 'error') as 'running' | 'error',
-                      phase: buildingOnRailway
-                        ? RAILWAY_STAGE_LABELS[railStatus] || railStatus
-                        : `دیپلوی روی ریلوی شکست خورد (${railStatus})`,
-                      railwayStatus: railStatus,
-                      startedAt: srv.deploymentStatusAt ? new Date(srv.deploymentStatusAt).getTime() : undefined,
-                    };
-
-                    const isRunning = effective.status === 'running';
-                    const isSuccess = effective.status === 'success';
-                    const liveStatus = (effective as ServiceDeployState).railwayStatus;
-                    const startedAt = (effective as ServiceDeployState).startedAt;
-
-                    const elapsed = startedAt ? Math.max(0, Math.floor((nowTick - startedAt) / 1000)) : 0;
-                    const elapsedLabel = `${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, '0')}`;
-
-                    const stage = liveStatus
-                      ? RAILWAY_STAGE_LABELS[liveStatus] || liveStatus
-                      : effective.phase;
-
-                    return (
-                      <div
-                        className={`mb-2.5 rounded-xl border px-2.5 py-2 ${
-                          isRunning
-                            ? 'bg-sky-500/10 border-sky-400/30'
-                            : isSuccess
-                              ? 'bg-emerald-500/10 border-emerald-400/30'
-                              : 'bg-rose-500/10 border-rose-400/30'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2 text-[11px] font-medium">
-                          {isRunning ? (
-                            <RotateCw className="h-3.5 w-3.5 shrink-0 animate-spin text-sky-400" />
-                          ) : isSuccess ? (
-                            <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
-                          ) : (
-                            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
-                          )}
-                          <span
-                            className={`truncate flex-1 font-mono ${
-                              isRunning ? 'text-sky-200' : isSuccess ? 'text-emerald-200' : 'text-rose-200'
-                            }`}
-                            title={effective.phase}
-                          >
-                            {stage}
-                          </span>
-                          {isRunning && startedAt && (
-                            <span className="shrink-0 font-mono text-[10px] tabular-nums text-sky-300" dir="ltr">
-                              {elapsedLabel}
-                            </span>
-                          )}
-                          {(effective as ServiceDeployState).domain && (
-                            <a
-                              href={`https://${(effective as ServiceDeployState).domain}`}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="font-mono text-[9px] bg-slate-100 text-slate-950 px-2 py-0.5 rounded-lg font-bold shrink-0 hover:bg-white transition"
-                            >
-                              دامنه
-                            </a>
-                          )}
-                        </div>
-                        {/* Four-stage list, mirroring Railway's deployment panel. */}
-                        {(() => {
-                          const currentPhase = deployPhaseFor(liveStatus);
-                          const stamps = (effective as ServiceDeployState).stageTimestamps || {};
-                          const finishedAt = (effective as ServiceDeployState).finishedAt;
-                          const isFailed = !isRunning && !isSuccess;
-                          const attempt = (effective as ServiceDeployState).attempt;
-
-                          // FAILED/CRASHED name no stage. The furthest stage the
-                          // build is known to have reached comes from the stamps
-                          // collected while it ran, so the list still shows where
-                          // it stopped instead of "Not started" everywhere.
-                          // The synced deployment time is the honest anchor when this session never
-// saw the build: Railway reports when the deployment last changed state,
-// which is the stage that just finished.
-                          const syncedAt = srv.deploymentStatusAt
-                            ? new Date(srv.deploymentStatusAt).getTime()
-                            : undefined;
-
-                          // A build that failed on Railway must have got past
-                          // initialization and into the build itself. Without
-                          // this, a failure witnessed only by sync shows every
-                          // stage as "Not started".
-                          const fallbackStamps: Partial<Record<DeployPhaseStep, number>> =
-                            isFailed && syncedAt && !stamps.init
-                              ? { init: syncedAt, build: syncedAt }
-                              : {};
-
-                          const effectiveStamps = Object.keys(stamps).length > 0 ? stamps : fallbackStamps;
-
-                          const furthestStamp = STEP_ORDER.reduce(
-                            (max, key, i) => (effectiveStamps[key] ? i : max),
-                            -1
-                          );
-                          const currentIdx = currentPhase
-                            ? STEP_ORDER.indexOf(currentPhase)
-                            : isFailed
-                              ? furthestStamp
-                              : -1;
-
-                          // Timestamps come from local observation, which only
-                          // starts when this session noticed the build. If the
-                          // first stamp is missing there is nothing honest to
-                          // show, so durations are omitted rather than guessed.
-                          const canShowTimes = !!stamps.init;
-
-                          return (
-                            <div className="mt-2 space-y-1">
-                              {attempt && attempt > 1 && (
-                                <div className="text-[10px] font-mono text-white/55" dir="ltr">
-                                  Attempt #{attempt}
-                                </div>
-                              )}
-                              {DEPLOY_STEPS.map((step, i) => {
-                                const reached = currentIdx >= 0 && i <= currentIdx;
-                                const isCurrent = i === currentIdx && isRunning;
-                                const startedAtStep = effectiveStamps[step.key];
-                                const nextStepStart = STEP_ORDER[i + 1]
-                                  ? effectiveStamps[STEP_ORDER[i + 1]]
-                                  : undefined;
-                                const stepEnd = nextStepStart ?? (isCurrent ? nowTick : finishedAt);
-                                const duration =
-                                  canShowTimes && startedAtStep && stepEnd
-                                    ? stepClock(stepEnd - startedAtStep)
-                                    : '';
-
-                                // Railway itself reports no per-stage time; when
-                                // this session did not witness the stage, say so
-                                // rather than inventing a duration.
-                                const unknownTime = reached && !duration;
-
-                                // A failed build stops at the stage it died in;
-                                // the rest never ran.
-                                const failedHere = isFailed && i === currentIdx;
-                                const notStarted = currentIdx < 0 ? i > 0 : i > currentIdx;
-
-                                return (
-                                  <div
-                                    key={step.key}
-                                    className={`flex items-center gap-2 text-[10px] font-mono ${
-                                      reached
-                                        ? failedHere
-                                          ? 'text-rose-300'
-                                          : 'text-white/90'
-                                        : 'text-white/45'
-                                    }`}
-                                  >
-                                    <span className="w-3 shrink-0 flex items-center justify-center">
-                                      {isCurrent ? (
-                                        <RotateCw className="h-2.5 w-2.5 animate-spin text-white" />
-                                      ) : reached && !failedHere ? (
-                                        <Check className="h-2.5 w-2.5 text-emerald-400" />
-                                      ) : failedHere ? (
-                                        <AlertTriangle className="h-2.5 w-2.5 text-rose-400" />
-                                      ) : (
-                                        <span className="h-2 w-2 rounded-full border border-white/30" />
-                                      )}
-                                    </span>
-                                    <span className="truncate flex-1" dir="ltr">
-                                      {step.label}
-                                    </span>
-                                    <span
-                                      className={`shrink-0 tabular-nums ${reached ? 'opacity-70' : 'opacity-40'}`}
-                                      dir="ltr"
-                                    >
-                                      {duration ||
-                                        (unknownTime
-                                          ? '—'
-                                          : notStarted || (!reached && !isCurrent)
-                                            ? 'Not started'
-                                            : '')}
-                                    </span>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          );
-                        })()}
-
-                        {/* The build's own log, kept on the card after the run
-                            fails — the banner would be gone by now. A failure
-                            this session did not start has no stored log, so it
-                            is fetched the first time the details are opened. */}
-                        {(() => {
-                          const stored = (effective as ServiceDeployState).buildLogs;
-                          const fetched = cardBuildLogs[srv.id];
-                          const logs = stored || fetched?.text;
-                          if (!isRunning && !logs) {
-                            return (
-                              <div className="mt-2">
-                                <button
-                                  type="button"
-                                  onClick={() => loadCardBuildLogs(srv)}
-                                  disabled={fetched?.loading}
-                                  className="flex items-center gap-1 text-[10px] font-semibold text-rose-300/80 hover:text-rose-200 disabled:opacity-60"
-                                >
-                                  {fetched?.loading ? (
-                                    <RotateCw className="h-3 w-3 animate-spin" />
-                                  ) : (
-                                    <DownloadCloud className="h-3 w-3" />
-                                  )}
-                                  <span>
-                                    {fetched?.loading ? 'در حال دریافت لاگ...' : 'نمایش لاگ بیلد (دلیل شکست)'}
-                                  </span>
-                                </button>
-                                {fetched?.error && !fetched.loading && (
-                                  <p className="mt-1 text-[10px] leading-relaxed text-white/65">{fetched.error}</p>
-                                )}
-                              </div>
-                            );
-                          }
-                          if (!logs) return null;
-                          return (
-                            <details className="mt-2 group" open={!stored && !!fetched?.text}>
-                              <summary className="cursor-pointer list-none text-[10px] font-semibold text-rose-300/80 hover:text-rose-200 flex items-center gap-1">
-                                <ChevronDown className="h-3 w-3 transition-transform group-open:rotate-180" />
-                                <span>لاگ بیلد (دلیل شکست)</span>
-                              </summary>
-                              <pre
-                                dir="ltr"
-                                className="mt-1.5 max-h-56 overflow-auto rounded-lg bg-black/60 border border-rose-400/25 p-2 text-[10px] leading-relaxed text-white/85 font-mono whitespace-pre-wrap break-words"
-                              >
-                                {logs}
-                              </pre>
-                            </details>
-                          );
-                        })()}
-                      </div>
-                    );
-                  })()}
-
-                  {/* Title & Domain */}
-                  <div className="flex items-start gap-2.5 mb-3">
-                    <div className="text-2xl p-2 rounded-xl bg-white/[0.04] border border-white/[0.1] shrink-0">
-                      <ServiceIcon icon={srv.icon} alt={srv.name} imgClassName="h-6 w-6" />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <h3 className="font-extrabold text-slate-100 text-sm truncate">{srv.name}</h3>
-                      <div className="text-[10px] font-mono text-slate-400 truncate mt-0.5">
-                        {srv.imageOrRepo}
-                      </div>
-                      {srv.domains && srv.domains.length > 0 && (
-                        <a
-                          href={`https://${domainLabel(srv.domains[0])}`}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 text-[10px] text-sky-400 hover:text-sky-300 mt-1 truncate"
-                        >
-                          <Globe className="h-2.5 w-2.5 shrink-0" />
-                          <span className="truncate">{domainLabel(srv.domains[0])}</span>
-                          {srv.domains.length > 1 && (
-                            <span className="text-slate-500 shrink-0">+{srv.domains.length - 1}</span>
-                          )}
-                          <ExternalLink className="h-2.5 w-2.5 shrink-0" />
-                        </a>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Live Metrics Gauge Bars */}
-                  <div className="space-y-2.5 my-3 pt-3 border-t border-white/[0.08] text-[11px]">
-                    <div>
-                      <div className="flex justify-between text-slate-400 mb-1 text-[10px]">
-                        <span>مصرف CPU</span>
-                        <span className="font-mono tabular-nums text-sky-300 font-bold">{srv.cpuUsage}%</span>
-                      </div>
-                      <div className="h-1.5 w-full rounded-full bg-white/[0.08] overflow-hidden">
-                        <div
-                          className="h-full rounded-full bg-sky-400 transition-all duration-300"
-                          style={{ width: `${Math.min(100, srv.cpuUsage)}%` }}
-                        />
-                      </div>
-                    </div>
-
-                    <div>
-                      <div className="flex justify-between text-slate-400 mb-1 text-[10px]">
-                        <span>رم (RAM)</span>
-                        <span className="font-mono tabular-nums text-slate-200 font-bold">{srv.memoryUsage}MB / {srv.memoryLimit}MB</span>
-                      </div>
-                      <div className="h-1.5 w-full rounded-full bg-white/[0.08] overflow-hidden">
-                        <div
-                          className="h-full rounded-full bg-slate-300 transition-all duration-300"
-                          style={{ width: `${Math.min(100, (srv.memoryUsage / srv.memoryLimit) * 100)}%` }}
-                        />
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Footer Toolbar Controls */}
-                <div className="pt-2.5 border-t border-white/[0.08] flex items-center justify-between gap-1 flex-wrap">
-                  <div className="flex items-center gap-1">
-                    <button
-                      onClick={() => setSelectedEnvService(srv.id)}
-                      className="rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:border-white/25 hover:bg-white/[0.09] transition"
-                      title="مدیریت متغیرهای محیطی (variableUpsert)"
-                    >
-                      <Sliders className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      onClick={() => {
-                        setSelectedDomainService(srv);
-                        const firstPort = (srv.domains || []).find((d) => d.targetPort)?.targetPort;
-                        if (firstPort) setTargetPortInput(Number(firstPort));
-                      }}
-                      className="rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:border-white/25 hover:bg-white/[0.09] transition"
-                      title="تنظیم دامنه (serviceDomainCreate / customDomainCreate / delete)"
-                    >
-                      <Globe className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      onClick={() => setSelectedBuildConfigService(srv)}
-                      className="rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:border-white/25 hover:bg-white/[0.09] transition"
-                      title="تنظیمات بیلد و نحوه اجرا (serviceInstanceUpdate)"
-                    >
-                      <Wrench className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      onClick={() => setSelectedVolumeService(srv)}
-                      className="rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:border-white/25 hover:bg-white/[0.09] transition"
-                      title="ایجاد دیسک پایدار Volume (volumeCreate)"
-                    >
-                      <HardDrive className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      onClick={() => openDeployLogs(srv)}
-                      className="rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:border-white/25 hover:bg-white/[0.09] transition"
-                      title="لاگ‌های دیپلوی این سرویس (deploymentLogs)"
-                    >
-                      <Terminal className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-
-                  <div className="flex items-center gap-1">
-                    <button
-                      onClick={() => runCardAction(srv, restartService, 'درخواست ری‌استارت به ریلوی ارسال شد.')}
-                      className="rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:border-white/25 hover:bg-white/[0.09] transition"
-                      title="ری‌استارت سرویس (deploymentRestart)"
-                    >
-                      <RotateCw className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      onClick={() => runCardAction(srv, redeployService, 'دیپلوی مجدد در ریلوی صف شد.')}
-                      className="rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:border-white/25 hover:bg-white/[0.09] transition"
-                      title="دیپلوی مجدد (deploymentRedeploy)"
-                    >
-                      <Rocket className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      onClick={() => {
-                        if (isManualSource) {
-                          setSourceUpdateService(srv);
-                          setUpdateSourceEntries(null);
-                          setUpdateSourceLabel('');
-                          setUpdateSourceError(null);
-                          setUpdateDetectedEnv({ vars: {}, fileName: null });
-                          setUpdateVars({ ...(srv.envVars || {}) });
-                          void loadServiceVariables(srv);
-                        } else {
-                          void runCardAction(srv, updateSourceService, 'آپدیت از آخرین سورس در ریلوی صف شد.');
-                        }
-                      }}
-                      className="rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:border-white/25 hover:bg-white/[0.09] transition"
-                      title={
-                        isManualSource
-                          ? 'آپدیت سرویس با آپلود سورس جدید (این سرویس ریپو/ایمیج ندارد)'
-                          : 'آپدیت دستی از آخرین سورس (ایمیج: serviceInstanceRedeploy · ریپو: serviceInstanceDeploy + latestCommit)'
-                      }
-                    >
-                      <DownloadCloud className="h-3.5 w-3.5" />
-                    </button>
-
-                    {isHealthy ? (
-                      <button
-                        onClick={() => runCardAction(srv, stopService, 'سرویس روی ریلوی متوقف شد.')}
-                        className="rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-rose-400 hover:border-rose-400/35 transition"
-                        title="توقف سرویس (deploymentStop)"
-                      >
-                        <Square className="h-3.5 w-3.5 fill-current" />
-                      </button>
-                    ) : (
-                      <button
-                        onClick={() => runCardAction(srv, startService, 'روشن کردن سرویس در ریلوی ارسال شد.')}
-                        className="rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-emerald-400 hover:bg-emerald-500/15 hover:border-emerald-400/35 transition"
-                        title="روشن کردن سرویس (deploymentRestart)"
-                      >
-                        <Play className="h-3.5 w-3.5 fill-current" />
-                      </button>
-                    )}
-
-                    <button
-                      onClick={() => {
-                        if (confirmDeleteId !== srv.id) {
-                          setConfirmDeleteId(srv.id);
-                          setTimeout(() => setConfirmDeleteId((cur) => (cur === srv.id ? null : cur)), 3000);
-                          return;
-                        }
-                        setConfirmDeleteId(null);
-                        void runCardAction(srv, deleteService, 'سرویس روی ریلوی حذف شد.');
-                      }}
-                      className={
-                        confirmDeleteId === srv.id
-                          ? 'rounded-lg border border-rose-400/60 bg-rose-500/20 p-1.5 text-rose-200 transition'
-                          : 'rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-rose-400 hover:border-rose-400/35 transition'
-                      }
-                      title={
-                        confirmDeleteId === srv.id
-                          ? 'کلیک دوباره = حذف قطعی از ریلوی'
-                          : 'حذف سرویس (serviceDelete)'
-                      }
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </div>
-
-              </div>
+                srv={srv}
+                idx={idx}
+                accountName={parentAccount?.name}
+                accountColor={parentAccount?.color}
+                deployState={
+                  serviceDeployStates[srv.id] ||
+                  (deployJob?.serviceId === srv.id ? deployJob : null)
+                }
+                confirmDelete={confirmDeleteId === srv.id}
+                buildLogEntry={cardBuildLogs[srv.id]}
+                handlers={cardHandlers}
+              />
             );
           })}
         </div>
@@ -1917,12 +2231,22 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                   <p className="text-[10px] text-slate-400 font-mono">variableUpsert & variableDelete API</p>
                 </div>
               </div>
-              <button
-                onClick={() => setSelectedEnvService(null)}
-                className="rounded-xl border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:bg-white/[0.08] transition"
-              >
-                <X className="h-4 w-4" />
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={() => void loadEnvVars(selectedEnvService, true)}
+                  disabled={envVarsView.loading}
+                  className="rounded-xl border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:bg-white/[0.08] transition disabled:opacity-50"
+                  title="بازخوانی متغیرها از ریلوی"
+                >
+                  <RotateCw className={`h-4 w-4 ${envVarsView.loading ? 'animate-spin' : ''}`} />
+                </button>
+                <button
+                  onClick={() => setSelectedEnvService(null)}
+                  className="rounded-xl border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:bg-white/[0.08] transition"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
             </div>
 
             <div className="space-y-3">
@@ -1965,10 +2289,20 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
 
               <div className="rounded-2xl glass-well p-3 space-y-2 max-h-56 overflow-y-auto">
                 <span className="text-[11px] font-bold text-slate-400 block mb-1">لیست متغیرهای فعال:</span>
-                {Object.entries(selectedEnvService.envVars || {}).length === 0 ? (
+                {envVarsView.error && (
+                  <p className="text-xs text-rose-300 text-center py-2">
+                    {envVarsView.error}
+                    {displayedEnvVars ? ' (لیست قبلی نمایش داده می‌شود)' : ''}
+                  </p>
+                )}
+                {displayedEnvVars === null ? (
+                  <p className="text-xs text-slate-500 text-center py-4">
+                    {envVarsView.loading ? 'در حال دریافت متغیرها از ریلوی…' : 'متغیرها دریافت نشدند.'}
+                  </p>
+                ) : Object.entries(displayedEnvVars).length === 0 ? (
                   <p className="text-xs text-slate-500 text-center py-4">هیچ متغیری هنوز ست نشده است.</p>
                 ) : (
-                  Object.entries(selectedEnvService.envVars || {}).map(([k, v]) => (
+                  Object.entries(displayedEnvVars).map(([k, v]) => (
                     <div key={k} className="flex items-center justify-between bg-white/[0.03] p-2 rounded-xl text-xs font-mono border border-white/[0.08]">
                       <div className="truncate min-w-0 mr-2">
                         <span className="text-sky-300 font-bold">{k}</span>
@@ -2012,17 +2346,31 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
             </div>
 
             <div className="space-y-4">
-              <div className="rounded-2xl glass-well p-3.5 space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-slate-100">۱. ایجاد زیردامنه رایگان (*.up.railway.app)</span>
+              <div className="rounded-2xl glass-well p-3.5 space-y-2.5">
+                <span className="text-xs font-bold text-slate-100 block">۱. ایجاد زیردامنه رایگان (*.up.railway.app)</span>
+                <div className="flex items-center gap-2">
+                  <label className="text-[11px] text-slate-300 shrink-0" htmlFor="domain-target-port">پورت مقصد سرویس</label>
+                  <input
+                    id="domain-target-port"
+                    type="number"
+                    inputMode="numeric"
+                    min={1}
+                    max={65535}
+                    step={1}
+                    value={Number.isFinite(targetPortInput) ? targetPortInput : ''}
+                    onChange={(e) => setTargetPortInput(e.target.value === '' ? NaN : Number(e.target.value))}
+                    className="w-28 rounded-xl glass-input px-3 py-1.5 font-mono text-xs text-center"
+                    dir="ltr"
+                  />
                   <button
                     onClick={handleCreateFreeSubdomain}
-                    disabled={isCreatingDomain}
+                    disabled={isCreatingDomain || !Number.isInteger(targetPortInput) || targetPortInput < 1 || targetPortInput > 65535}
                     className="rounded-xl bg-slate-100 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-white transition disabled:opacity-50 shrink-0 btn-press"
                   >
                     ساخت زیردامنه رایگان
                   </button>
                 </div>
+                <p className="text-[10px] text-slate-500">پورتی که سرویس روی آن گوش می‌دهد (مثلاً ۳۰۰۰ یا ۸۰۸۰)؛ دامنه به همین پورت وصل می‌شود. همین پورت برای دامنه اختصاصی بخش ۲ هم استفاده می‌شود.</p>
               </div>
 
               <div className="rounded-2xl glass-well p-3.5 space-y-2.5">
@@ -2148,6 +2496,16 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
             </div>
 
             <div className="space-y-3 text-xs">
+              {buildConfigLoading && (
+                <div className="rounded-xl border border-sky-400/20 bg-sky-500/10 px-3 py-2 text-sky-200">
+                  در حال خواندن تنظیمات فعلی سرویس از ریلوی…
+                </div>
+              )}
+              {buildConfigError && (
+                <div className="rounded-xl border border-rose-400/25 bg-rose-500/10 px-3 py-2 text-rose-200">
+                  {buildConfigError}
+                </div>
+              )}
               <div>
                 <label className="block text-slate-300 font-medium mb-1">انتخاب موتور بیلد (Builder)</label>
                 <select
@@ -2155,10 +2513,15 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                   onChange={(e) => setBuilder(e.target.value)}
                   className="w-full rounded-xl glass-input px-3 py-2 font-mono"
                 >
+                  <option value="">پیش‌فرض (Railway خودش انتخاب می‌کند)</option>
                   <option value="NIXPACKS">NIXPACKS (توصیه شده)</option>
+                  <option value="RAILPACK">RAILPACK</option>
+                  <option value="DOCKERFILE">DOCKERFILE</option>
                   <option value="HEROKU">HEROKU BUILDPACKS</option>
                   <option value="PAKETO">PAKETO</option>
-                  <option value="RAILPACK">RAILPACK</option>
+                  {builder && !['NIXPACKS', 'RAILPACK', 'DOCKERFILE', 'HEROKU', 'PAKETO'].includes(builder) && (
+                    <option value={builder}>{builder}</option>
+                  )}
                 </select>
               </div>
 
@@ -2169,7 +2532,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                     type="text"
                     value={buildCommand}
                     onChange={(e) => setBuildCommand(e.target.value)}
-                    placeholder="npm run build"
+                    placeholder="خالی = پیش‌فرض Railway"
                     className="w-full rounded-xl glass-input px-3 py-2 font-mono"
                   />
                 </div>
@@ -2180,7 +2543,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                     type="text"
                     value={startCommand}
                     onChange={(e) => setStartCommand(e.target.value)}
-                    placeholder="npm start"
+                    placeholder="خالی = پیش‌فرض Railway"
                     className="w-full rounded-xl glass-input px-3 py-2 font-mono"
                   />
                 </div>
@@ -2193,7 +2556,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                     type="text"
                     value={healthcheckPath}
                     onChange={(e) => setHealthcheckPath(e.target.value)}
-                    placeholder="/health"
+                    placeholder="خالی = بدون Healthcheck"
                     className="w-full rounded-xl glass-input px-3 py-2 font-mono"
                   />
                 </div>
@@ -2219,10 +2582,10 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                 </button>
                 <button
                   onClick={handleSaveInstanceConfig}
-                  disabled={isSavingConfig}
+                  disabled={isSavingConfig || buildConfigLoading || !loadedBuildConfigRef.current}
                   className="rounded-xl bg-slate-100 px-4 py-1.5 font-bold text-slate-950 hover:bg-white transition disabled:opacity-50 btn-press"
                 >
-                  ذخیره تنظیمات بیلد
+                  {buildConfigLoading ? 'در حال خواندن…' : isSavingConfig ? 'در حال ذخیره…' : 'ذخیره تنظیمات بیلد'}
                 </button>
               </div>
             </div>
@@ -2299,7 +2662,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                 </div>
               </div>
               <button
-                onClick={() => setSourceUpdateService(null)}
+                onClick={() => { setSourceUpdateService(null); setUpdateSourceEntries(null); setUpdateSourceLabel(''); }}
                 className="rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:bg-white/[0.08] transition"
               >
                 <X className="h-4 w-4" />
@@ -2335,7 +2698,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                 type="file"
                 className="hidden"
                 webkitdirectory=""
-                {...({ directory: '' } as Record<string, string>)}
+                directory=""
                 multiple
                 onChange={(e) => {
                   const files = e.target.files;
@@ -2438,7 +2801,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
 
               <div className="flex justify-end gap-2 pt-2 border-t border-white/[0.08]">
                 <button
-                  onClick={() => setSourceUpdateService(null)}
+                  onClick={() => { setSourceUpdateService(null); setUpdateSourceEntries(null); setUpdateSourceLabel(''); }}
                   className="rounded-xl border border-white/[0.12] bg-white/[0.03] px-3.5 py-1.5 text-slate-300 hover:text-white transition"
                 >
                   انصراف
@@ -2559,7 +2922,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy }) => {
                   onClick={async () => {
                     if (volumeProject) await loadVolumeInstances(volumeProject);
                     const acc = accounts.find((a) => a.id === volumeProject.accountId) || targetAccount;
-                    if (acc) await syncAccountProjects(acc.id);
+                    if (acc) await syncAccountProjects(acc.id, { trailing: true });
                   }}
                   title="تازه‌سازی وضعیت Volume از ریلوی"
                   className="rounded-xl border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:bg-white/[0.08] transition"

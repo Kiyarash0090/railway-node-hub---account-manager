@@ -10,24 +10,24 @@ import {
   Check,
   Sparkles,
 } from 'lucide-react';
-import { useHub } from '../context/HubContext';
+import { useHubData, useHubLogs } from '../context/HubContext';
+import { useDebouncedValue } from '../hooks/useDebouncedValue';
+
+/** Lines rendered at once; the full buffer (capped at 301 in context) is
+ *  still searched/filtered/copied — only rendering is windowed. */
+const LOG_WINDOW = 100;
 
 export const LiveLogsViewer: React.FC = () => {
-  const {
-    logs,
-    allServices,
-    isStreamingLogs,
-    setIsStreamingLogs,
-    clearLogs,
-    addLog,
-    sendCustomAlert,
-  } = useHub();
+  const { allServices, sendCustomAlert } = useHubData();
+  const { logs, isStreamingLogs, setIsStreamingLogs, clearLogs, addLog } = useHubLogs();
 
   const [selectedService, setSelectedService] = useState<string>('all');
   const [selectedLevel, setSelectedLevel] = useState<string>('all');
   const [searchTerm, setSearchQuery] = useState<string>('');
   const [autoScroll, setAutoScroll] = useState<boolean>(true);
   const [copied, setCopied] = useState<boolean>(false);
+  const [visibleCount, setVisibleCount] = useState<number>(LOG_WINDOW);
+  const debouncedSearchTerm = useDebouncedValue(searchTerm);
 
   useEffect(() => {
     if (allServices.length === 0) return;
@@ -46,21 +46,33 @@ export const LiveLogsViewer: React.FC = () => {
       if (selectedLevel !== 'all' && log.level !== selectedLevel) {
         return false;
       }
-      if (searchTerm) {
-        const query = searchTerm.toLowerCase();
+      if (debouncedSearchTerm) {
+        const query = debouncedSearchTerm.toLowerCase();
         const matchMessage = log.message.toLowerCase().includes(query);
         const matchService = log.serviceName.toLowerCase().includes(query);
         if (!matchMessage && !matchService) return false;
       }
       return true;
     });
-  }, [logs, selectedService, selectedLevel, searchTerm]);
+  }, [logs, selectedService, selectedLevel, debouncedSearchTerm]);
 
   useEffect(() => {
+    setVisibleCount(LOG_WINDOW);
+  }, [selectedService, selectedLevel, debouncedSearchTerm]);
+
+  const visibleLogs = useMemo(
+    () => filteredLogs.slice(-visibleCount),
+    [filteredLogs, visibleCount]
+  );
+  const hiddenCount = filteredLogs.length - visibleLogs.length;
+
+  // Follow the tail instantly while streaming — a smooth scroll restarted on
+  // every appended line never settles and janks the terminal.
+  useEffect(() => {
     if (autoScroll && logsEndRef.current) {
-      logsEndRef.current.scrollIntoView({ behavior: 'smooth' });
+      logsEndRef.current.scrollIntoView({ behavior: 'auto' });
     }
-  }, [filteredLogs, autoScroll]);
+  }, [visibleLogs, autoScroll]);
 
   const handleCopyLogs = () => {
     const text = filteredLogs
@@ -244,13 +256,24 @@ export const LiveLogsViewer: React.FC = () => {
           className="max-h-[450px] min-h-[300px] overflow-y-auto space-y-1 text-xs leading-relaxed max-w-full"
           dir="ltr"
         >
+          {hiddenCount > 0 && (
+            <div className="flex justify-center pb-1" dir="rtl">
+              <button
+                type="button"
+                onClick={() => setVisibleCount((c) => c + LOG_WINDOW)}
+                className="rounded-lg border border-white/[0.12] bg-white/[0.04] px-3 py-1 text-[10px] font-semibold text-slate-300 hover:text-white hover:border-white/25 transition btn-press"
+              >
+                نمایش {Math.min(hiddenCount, LOG_WINDOW)} خط قدیمی‌تر ({hiddenCount} خط پنهان)
+              </button>
+            </div>
+          )}
           {filteredLogs.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-16 text-center text-slate-500">
               <Terminal className="h-8 w-8 mb-2 opacity-50" />
               <span>هیچ لاگی با این مشخصات یافت نشد.</span>
             </div>
           ) : (
-            filteredLogs.map((log) => {
+            visibleLogs.map((log) => {
               const isError = log.level === 'error';
               const isWarn = log.level === 'warn';
 

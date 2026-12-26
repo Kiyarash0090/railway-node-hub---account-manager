@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { motion } from 'motion/react';
 import {
   X,
   Zap,
@@ -19,8 +18,10 @@ import {
   FileArchive,
   Loader2,
 } from 'lucide-react';
-import { useHub, useBackHandler } from '../context/HubContext';
+import { useHubData, useHubUI, useBackHandler } from '../context/HubContext';
+import { SlidingPill } from './SlidingPill';
 import { normalizeGitHubRepo, extractApiError } from '../utils/githubRepo';
+import { mapWithLimitSettled } from '../utils/concurrency';
 import { RailwayServiceDomain } from '../types';
 import { buildSourceTarball, formatBytes, stripCommonRoot } from '../utils/sourceBundle';
 import {
@@ -44,6 +45,7 @@ import {
   createRailwaySubdomain,
   uploadRailwaySource,
   upsertRailwayVariable,
+  invalidateServiceVariables,
   updateRailwayServiceInstance,
 } from '../services/railwayApi';
 
@@ -52,17 +54,17 @@ interface DeployModalProps {
   onClose: () => void;
 }
 
-export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => {
+const DeployModalInner: React.FC<DeployModalProps> = ({ isOpen, onClose }) => {
   useBackHandler(isOpen, onClose);
 
   const {
     accounts,
-    activeAccountId,
     deployService,
     syncAccountProjects,
     setDeployJob,
     setServiceDeployState,
-  } = useHub();
+  } = useHubData();
+  const { activeAccountId } = useHubUI();
 
   const [selectedAccountId, setSelectedAccountId] = useState<string>(
     activeAccountId !== 'all' ? activeAccountId : accounts[0]?.id || ''
@@ -155,6 +157,19 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
   const deployableProjects = (targetAccount?.projects || []).filter(
     (p) => !p.isDeletedOnRailway && p.isExternal
   );
+
+  const wasOpenRef = useRef(isOpen);
+  useEffect(() => {
+    if (wasOpenRef.current && !isOpen) {
+      setSourceEntries(null);
+      setSourceLabel('');
+      setSourceError(null);
+      setDetectedEnv({ vars: {}, fileName: null });
+      setDockerfileConfig(null);
+      setDockerfileApplied(false);
+    }
+    wasOpenRef.current = isOpen;
+  }, [isOpen]);
 
   // Follow the globally active account when it changes elsewhere in the app.
   useEffect(() => {
@@ -530,7 +545,10 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
       );
     if (serviceId && variableEntries.length > 0) {
       reportPhase(`اعمال ${variableEntries.length} متغیر محیطی روی سرویس...`);
-      for (const [name, value] of variableEntries) {
+      // Bounded concurrency (≤4): independent upserts. All entries are
+      // attempted (the old sequential loop stopped at the first failure);
+      // failures are aggregated and named in the thrown error.
+      const results = await mapWithLimitSettled(variableEntries, 4, async ([name, value]) => {
         const varRes = await upsertRailwayVariable({
           token: opts.token,
           projectId,
@@ -541,6 +559,20 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
           skipDeploys: true,
         });
         throwApiError(varRes, `ثبت متغیر محیطی ${name} روی ریلوی ناموفق بود`);
+        if (varRes?.data?.variableUpsert === false) {
+          throw new Error(`ثبت متغیر محیطی ${name} روی ریلوی تأیید نشد`);
+        }
+      });
+      invalidateServiceVariables(serviceId);
+      const failures = results
+        .map((r, i) =>
+          r.status === 'rejected'
+            ? `${variableEntries[i][0]}: ${(r.reason as any)?.message || r.reason}`
+            : null
+        )
+        .filter(Boolean) as string[];
+      if (failures.length > 0) {
+        throw new Error(`ثبت این متغیرهای محیطی ناموفق بود: ${failures.join(' | ')}`);
       }
     }
 
@@ -748,7 +780,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
               : undefined,
           });
 
-          await syncAccountProjects(chosenAccount.id);
+          await syncAccountProjects(chosenAccount.id, { trailing: true });
 
           if (flow.serviceId) {
             setServiceDeployState(flow.serviceId, {
@@ -801,7 +833,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
               : undefined,
           });
 
-          await syncAccountProjects(chosenAccount.id);
+          await syncAccountProjects(chosenAccount.id, { trailing: true });
 
           if (flow.serviceId) {
             setServiceDeployState(flow.serviceId, {
@@ -841,7 +873,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
             envVars,
           });
 
-          await syncAccountProjects(chosenAccount.id);
+          await syncAccountProjects(chosenAccount.id, { trailing: true });
 
           setDeployJob({
             status: 'success',
@@ -872,7 +904,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
             railwayServiceId: svcId,
           });
 
-          await syncAccountProjects(chosenAccount.id);
+          await syncAccountProjects(chosenAccount.id, { trailing: true });
 
           if (svcId) {
             setServiceDeployState(svcId, {
@@ -910,7 +942,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
             railwayServiceId: svcId,
           });
 
-          await syncAccountProjects(chosenAccount.id);
+          await syncAccountProjects(chosenAccount.id, { trailing: true });
 
           if (svcId) {
             setServiceDeployState(svcId, {
@@ -1059,7 +1091,11 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
               <label className="block text-xs font-semibold text-slate-300 mb-1.5">
                 روش دیپلوی سرویس
               </label>
-              <div className="glass-well grid grid-cols-2 sm:grid-cols-3 gap-1.5 rounded-2xl p-1.5">
+              <SlidingPill
+                activeKey={activeDeployTab}
+                pillClassName="rounded-xl bg-slate-100"
+                className="glass-well grid grid-cols-2 sm:grid-cols-3 gap-1.5 rounded-2xl p-1.5"
+              >
                 {[
                   { id: 'github' as const, label: 'GitHub Repo', Icon: FolderGit2 },
                   { id: 'registry' as const, label: 'Docker Image', Icon: Container },
@@ -1072,6 +1108,7 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
                   return (
                     <button
                       key={id}
+                      data-pill-key={id}
                       type="button"
                       onClick={() => setActiveTabMethod(id)}
                       className={`relative flex items-center justify-center gap-1.5 rounded-xl py-2 px-2 text-[11px] transition ${
@@ -1080,19 +1117,12 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
                           : 'text-slate-400 hover:text-slate-100 hover:bg-white/[0.04] font-medium'
                       }`}
                     >
-                      {isActive && (
-                        <motion.span
-                          layoutId="deploy-method-pill"
-                          transition={{ type: 'spring', stiffness: 460, damping: 36 }}
-                          className="absolute inset-0 rounded-xl bg-slate-100"
-                        />
-                      )}
                       <Icon className="relative z-10 h-3.5 w-3.5 shrink-0" />
                       <span className="relative z-10 truncate">{label}</span>
                     </button>
                   );
                 })}
-              </div>
+              </SlidingPill>
             </div>
 
             {/* TAB CONTENT 1: GitHub Repo */}
@@ -1219,9 +1249,10 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
                 </p>
 
                 {/* Source mode switch */}
-                <div className="glass-panel grid grid-cols-2 gap-1.5 rounded-xl p-1">
+                <SlidingPill activeKey={sourceMode} className="glass-panel grid grid-cols-2 gap-1.5 rounded-xl p-1">
                   <button
                     type="button"
+                    data-pill-key="folder"
                     onClick={() => setSourceMode('folder')}
                     className={`relative flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-[11px] transition ${
                       sourceMode === 'folder'
@@ -1229,18 +1260,12 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
                         : 'text-slate-400 hover:text-white font-medium'
                     }`}
                   >
-                    {sourceMode === 'folder' && (
-                      <motion.span
-                        layoutId="deploy-source-pill"
-                        transition={{ type: 'spring', stiffness: 460, damping: 36 }}
-                        className="absolute inset-0 rounded-lg bg-slate-100"
-                      />
-                    )}
                     <FolderUp className="relative z-10 h-3.5 w-3.5" />
                     <span className="relative z-10">انتخاب پوشه پروژه</span>
                   </button>
                   <button
                     type="button"
+                    data-pill-key="zip"
                     onClick={() => setSourceMode('zip')}
                     className={`relative flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-[11px] transition ${
                       sourceMode === 'zip'
@@ -1248,24 +1273,17 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
                         : 'text-slate-400 hover:text-white font-medium'
                     }`}
                   >
-                    {sourceMode === 'zip' && (
-                      <motion.span
-                        layoutId="deploy-source-pill"
-                        transition={{ type: 'spring', stiffness: 460, damping: 36 }}
-                        className="absolute inset-0 rounded-lg bg-slate-100"
-                      />
-                    )}
                     <FileArchive className="relative z-10 h-3.5 w-3.5" />
                     <span className="relative z-10">آپلود فایل zip</span>
                   </button>
-                </div>
+                </SlidingPill>
 
                 <input
                   ref={folderInputRef}
                   type="file"
                   className="hidden"
                   webkitdirectory=""
-                  {...({ directory: '' } as Record<string, string>)}
+                  directory=""
                   multiple
                   onChange={(e) => {
                     const files = e.target.files;
@@ -1693,3 +1711,10 @@ export const DeployModal: React.FC<DeployModalProps> = ({ isOpen, onClose }) => 
     </div>
   );
 };
+
+/**
+ * Memoized shell. The modal stays mounted after first open so its form
+ * draft survives close/reopen; while closed it subscribes only to the data
+ * slice (not logs/UI ticks) and its render is just hooks + `return null`.
+ */
+export const DeployModal = React.memo(DeployModalInner);

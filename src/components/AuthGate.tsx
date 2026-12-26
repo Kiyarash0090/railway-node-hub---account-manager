@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import { Lock, ShieldCheck, User } from 'lucide-react';
-import { motion } from 'motion/react';
 import { getAuthStatus, loginAuth, setupAuth } from '../services/authApi';
 
 type AuthPhase = 'loading' | 'setup' | 'login' | 'ready';
@@ -115,12 +114,7 @@ export const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) 
           }}
         />
       </div>
-      <motion.div
-        initial={{ opacity: 0, y: 12, scale: 0.98 }}
-        animate={{ opacity: 1, y: 0, scale: 1 }}
-        transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-        className="glass-modal relative z-10 w-[94vw] max-w-md rounded-3xl p-6 sm:p-8"
-      >
+      <div className="glass-modal auth-card-anim relative z-10 w-[94vw] max-w-md rounded-3xl p-6 sm:p-8">
         <div className="mb-6 flex flex-col items-center gap-3 text-center">
           <div className="relative flex h-14 w-14 items-center justify-center rounded-2xl border border-sky-400/25 bg-sky-500/10 text-sky-400">
             {isSetup ? <ShieldCheck className="h-7 w-7" /> : <Lock className="h-7 w-7" />}
@@ -201,7 +195,7 @@ export const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) 
         <p className="mt-6 text-center text-[11px] leading-5 text-slate-500">
           دسترسی به این پنل توسط احراز هویت توکن رمزنگاری‌شده و کوکی امن محافظت می‌شود.
         </p>
-      </motion.div>
+      </div>
     </div>
   );
 };

@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { Suspense, useRef, useState, useMemo } from 'react';
 import {
   Server,
   Plus,
@@ -17,11 +17,17 @@ import {
   Search,
   Tag,
 } from 'lucide-react';
-import { motion, AnimatePresence } from 'motion/react';
-import { useHub, useBackHandler, HubTab } from '../context/HubContext';
-import { TelegramBackupModal } from './TelegramBackupModal';
+import { useHubData, useHubUI, useBackHandler, HubTab } from '../context/HubContext';
+import {
+  TelegramBackupModalLazy,
+  AccountMenuModalLazy,
+  preloadTab,
+  preloadTelegramBackupModal,
+  preloadAccountMenuModal,
+} from '../lazyViews';
+import { useDelayedUnmount } from '../hooks/useDelayedUnmount';
+import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { PWAInstallButton } from './PWAInstallButton';
-import { AccountMenuModal } from './AccountMenuModal';
 
 interface HeaderProps {
   onOpenAddAccount: () => void;
@@ -37,19 +43,15 @@ const NAV_ITEMS: { id: HubTab; label: string; icon: React.ComponentType<{ classN
 export const Header: React.FC<HeaderProps> = ({ onOpenAddAccount }) => {
   const {
     accounts,
-    activeAccountId,
-    setActiveAccountId,
     activeAccount,
     totalCreditsRemaining,
     totalCreditsLimit,
-    activeTab,
-    setActiveTab,
-    refreshAccountBalances,
     syncAccountProjects,
     isSyncingProjects,
     deployJob,
     setDeployJob,
-  } = useHub();
+  } = useHubData();
+  const { activeAccountId, setActiveAccountId, activeTab, setActiveTab } = useHubUI();
 
   const [accountDropdownOpen, setAccountDropdownOpen] = useState(false);
   const [searchAccountQuery, setSearchAccountQuery] = useState('');
@@ -67,8 +69,9 @@ export const Header: React.FC<HeaderProps> = ({ onOpenAddAccount }) => {
 
   const isActiveAccountDepleted = activeAccount ? activeAccount.creditRemaining <= 0 : false;
 
+  const debouncedSearchAccountQuery = useDebouncedValue(searchAccountQuery);
   const filteredDropdownAccounts = useMemo(() => {
-    const q = searchAccountQuery.trim().toLowerCase();
+    const q = debouncedSearchAccountQuery.trim().toLowerCase();
     if (!q) return accounts;
     return accounts.filter(
       (a) =>
@@ -76,7 +79,14 @@ export const Header: React.FC<HeaderProps> = ({ onOpenAddAccount }) => {
         a.email.toLowerCase().includes(q) ||
         (a.tags || []).some((t) => t.toLowerCase().includes(q))
     );
-  }, [accounts, searchAccountQuery]);
+  }, [accounts, debouncedSearchAccountQuery]);
+
+  const [dropdownMounted, dropdownExiting] = useDelayedUnmount(accountDropdownOpen, 160);
+  const [bannerMounted, bannerExiting] = useDelayedUnmount(Boolean(deployJob), 180);
+  // Keep the last job around so the banner can animate out with its content.
+  const lastDeployJobRef = useRef(deployJob);
+  if (deployJob) lastDeployJobRef.current = deployJob;
+  const displayedDeployJob = deployJob ?? lastDeployJobRef.current;
 
   const currentDisplayBalance = activeAccount
     ? activeAccount.creditRemaining
@@ -119,6 +129,8 @@ export const Header: React.FC<HeaderProps> = ({ onOpenAddAccount }) => {
                   <button
                     key={item.id}
                     type="button"
+                    onMouseEnter={() => preloadTab(item.id)}
+                    onFocus={() => preloadTab(item.id)}
                     onClick={() => setActiveTab(item.id)}
                     className={`relative flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-all duration-150 whitespace-nowrap shrink-0 focus:outline-none ${
                       isActive
@@ -196,24 +208,15 @@ export const Header: React.FC<HeaderProps> = ({ onOpenAddAccount }) => {
                   />
                 </button>
 
-                <AnimatePresence>
-                  {accountDropdownOpen && (
+                {dropdownMounted && (
                     <>
-                      <motion.div
-                        initial={{ opacity: 0 }}
-                        animate={{ opacity: 1 }}
-                        exit={{ opacity: 0 }}
-                        transition={{ duration: 0.14 }}
-                        className="fixed inset-0 z-[1050] bg-black/60 backdrop-blur-[2px]"
+                      <div
+                        className={`fixed inset-0 z-[1050] bg-black/60 backdrop-blur-[2px] ${dropdownExiting ? 'fade-out-anim' : 'fade-in-anim'}`}
                         onClick={() => setAccountDropdownOpen(false)}
                       />
 
-                      <motion.div
-                        initial={{ opacity: 0, y: -6, scale: 0.98 }}
-                        animate={{ opacity: 1, y: 0, scale: 1 }}
-                        exit={{ opacity: 0, y: -4, scale: 0.98 }}
-                        transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
-                        className="fixed inset-x-3 top-16 sm:absolute sm:inset-x-auto sm:left-0 sm:top-full sm:mt-2.5 w-auto sm:w-96 max-w-full sm:max-w-[calc(100vw-2rem)] rounded-2xl glass-modal p-3 z-[1060] max-h-[85vh] flex flex-col"
+                      <div
+                        className={`fixed inset-x-3 top-16 sm:absolute sm:inset-x-auto sm:left-0 sm:top-full sm:mt-2.5 w-auto sm:w-96 max-w-full sm:max-w-[calc(100vw-2rem)] rounded-2xl glass-modal p-3 z-[1060] max-h-[85vh] flex flex-col ${dropdownExiting ? 'dropdown-exit-anim' : 'dropdown-anim'}`}
                         onClick={(e) => e.stopPropagation()}
                       >
                         <div className="px-1 py-1 text-xs font-semibold text-slate-400 flex items-center justify-between border-b border-white/[0.08] pb-2.5 mb-2">
@@ -396,10 +399,9 @@ export const Header: React.FC<HeaderProps> = ({ onOpenAddAccount }) => {
                             <span>افزودن اکانت جدید</span>
                           </button>
                         </div>
-                      </motion.div>
+                      </div>
                     </>
-                  )}
-                </AnimatePresence>
+                )}
               </div>
 
               {/* Credit Status Readout */}
@@ -435,7 +437,8 @@ export const Header: React.FC<HeaderProps> = ({ onOpenAddAccount }) => {
                 <button
                   type="button"
                   onClick={() => {
-                    refreshAccountBalances();
+                    // One immediate full sweep (refreshAccountBalances is
+                    // the same sweep; calling both queued a duplicate).
                     syncAccountProjects('all');
                   }}
                   className="flex h-7 w-7 sm:h-8 sm:w-8 items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.08] transition btn-press"
@@ -446,6 +449,8 @@ export const Header: React.FC<HeaderProps> = ({ onOpenAddAccount }) => {
 
                 <button
                   type="button"
+                  onMouseEnter={preloadTelegramBackupModal}
+                  onFocus={preloadTelegramBackupModal}
                   onClick={() => setIsTelegramOpen(true)}
                   className="flex h-7 w-7 sm:h-8 sm:w-8 items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.08] transition btn-press"
                   title="پشتیبان‌گیری و بازیابی دیتابیس"
@@ -457,6 +462,8 @@ export const Header: React.FC<HeaderProps> = ({ onOpenAddAccount }) => {
               {/* User Account & Security Button */}
               <button
                 type="button"
+                onMouseEnter={preloadAccountMenuModal}
+                onFocus={preloadAccountMenuModal}
                 onClick={() => setIsAccountMenuOpen(true)}
                 className="flex h-8 sm:h-9 items-center gap-1.5 rounded-xl bg-white/[0.05] border border-white/[0.1] px-2 sm:px-2.5 text-slate-100 hover:border-white/25 hover:bg-white/[0.1] transition shrink-0 btn-press"
                 title="حساب کاربری، تغییر رمز و خروج"
@@ -471,43 +478,38 @@ export const Header: React.FC<HeaderProps> = ({ onOpenAddAccount }) => {
         </div>
 
         {/* Persistent deploy-status banner */}
-        <AnimatePresence>
-          {deployJob && (
-            <motion.div
-              initial={{ opacity: 0, y: -8, scale: 0.98 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: -6, scale: 0.98 }}
-              transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-              className="pointer-events-auto mx-auto max-w-7xl mt-2"
+        {bannerMounted && displayedDeployJob && (
+            <div
+              className={`pointer-events-auto mx-auto max-w-7xl mt-2 ${bannerExiting ? 'banner-exit-anim' : 'banner-anim'}`}
             >
               <div
                 className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs sm:text-[13px] shadow-lg surface-bar ${
-                  deployJob.status === 'success'
+                  displayedDeployJob.status === 'success'
                     ? 'border-emerald-400/35 text-emerald-200'
-                    : deployJob.status === 'error'
+                    : displayedDeployJob.status === 'error'
                       ? 'border-rose-400/35 text-rose-200'
                       : 'border-sky-400/30 text-slate-100'
                 }`}
               >
-                {deployJob.status === 'running' ? (
+                {displayedDeployJob.status === 'running' ? (
                   <Rocket className="h-4 w-4 shrink-0 text-sky-400 animate-pulse" />
-                ) : deployJob.status === 'success' ? (
+                ) : displayedDeployJob.status === 'success' ? (
                   <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
                 ) : (
                   <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
                 )}
-                <span className="truncate flex-1" title={deployJob.phase}>
-                  {deployJob.status === 'running' ? 'دیپلوی در جریان: ' : ''}
-                  {deployJob.phase}
+                <span className="truncate flex-1" title={displayedDeployJob.phase}>
+                  {displayedDeployJob.status === 'running' ? 'دیپلوی در جریان: ' : ''}
+                  {displayedDeployJob.phase}
                 </span>
-                {deployJob.domain && deployJob.status === 'success' && (
+                {displayedDeployJob.domain && displayedDeployJob.status === 'success' && (
                   <a
-                    href={`https://${deployJob.domain}`}
+                    href={`https://${displayedDeployJob.domain}`}
                     target="_blank"
                     rel="noreferrer"
                     className="hidden sm:inline font-mono text-[11px] underline underline-offset-2 shrink-0 hover:text-white"
                   >
-                    {deployJob.domain}
+                    {displayedDeployJob.domain}
                   </a>
                 )}
                 <button
@@ -518,13 +520,20 @@ export const Header: React.FC<HeaderProps> = ({ onOpenAddAccount }) => {
                   <X className="h-3.5 w-3.5" />
                 </button>
               </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
+            </div>
+        )}
       </header>
 
-      <TelegramBackupModal isOpen={isTelegramOpen} onClose={() => setIsTelegramOpen(false)} />
-      <AccountMenuModal isOpen={isAccountMenuOpen} onClose={() => setIsAccountMenuOpen(false)} />
+      {isTelegramOpen && (
+        <Suspense fallback={null}>
+          <TelegramBackupModalLazy isOpen={isTelegramOpen} onClose={() => setIsTelegramOpen(false)} />
+        </Suspense>
+      )}
+      {isAccountMenuOpen && (
+        <Suspense fallback={null}>
+          <AccountMenuModalLazy isOpen={isAccountMenuOpen} onClose={() => setIsAccountMenuOpen(false)} />
+        </Suspense>
+      )}
     </>
   );
 };

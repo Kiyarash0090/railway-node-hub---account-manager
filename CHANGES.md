@@ -1,0 +1,290 @@
+# Railway Node Hub — Optimization v7 (Phases 1–5 + fixes 1–6)
+
+Cumulative optimization of the original codebase (commit `61c5fba`). No capability
+removed; sync freshness unchanged (`all` view still syncs every account every
+~20 s). Phase 6 (server-side sync engine) intentionally **not** included —
+decide after live testing of this version.
+
+## Fix 1 (v2)
+
+- **Database JSON download on a fresh install:** `GET /api/backup/download`
+  read the state file directly and returned 500 ("فایل دیتابیس خوانا نیست")
+  when no state file existed yet — which is now the normal state of a fresh
+  install until the first save (Phase 1 removed the client's load-time state
+  PUT echo that used to create the file immediately). The endpoint now serves
+  the current in-memory state (empty on a fresh install, pretty-printed) and
+  still returns 500 only when a state file exists but is unreadable.
+
+## Fix 2 (v3)
+
+- **Target-port picker in the domain modal:** the backend and API client
+  already accepted `targetPort`, and the modal kept it in state seeded from an
+  existing domain, but no input was bound to it — free-subdomain creation
+  always used 3000 (or a stale seeded value) with no way to choose. Section 1
+  ("ایجاد زیردامنه رایگان") now has a port field (1–65535, validated, create
+  disabled while invalid); the same value applies to custom-domain creation in
+  section 2, as before.
+
+## Fix 3 (v4)
+
+- **In-app update notification:** the PWA service worker moved from
+  `autoUpdate` (new deploys silently took over; an open tab kept running the
+  old JS with no signal) to prompt mode with a manual registration
+  (`src/components/UpdatePrompt.tsx`). When the server ships a new build, a
+  banner appears — «نسخه جدید برنامه آماده است» — and clicking
+  «به‌روزرسانی» activates the waiting worker and reloads onto the new
+  version. An open tab checks for a new worker every minute and on
+  focus/visibility (one conditional `/sw.js` fetch, served no-cache).
+  Dismissing hides it for 15 minutes. Note: clients still on a pre-v4 build
+  take this one update the old silent way (one manual refresh may be needed);
+  every update after that prompts.
+
+## Fix 4 (v5)
+
+- **Build/run config modal shows the real config:** it used to open with
+  client-side defaults (NIXPACKS, `npm run build`, `npm start`, `/health`)
+  regardless of the service, and saving untouched would write those over
+  the service's actual settings; a Railway error also closed the modal as
+  if the save had worked. Now opening the modal fetches the current config
+  (`POST /api/railway/service/instance-config` → `serviceInstance` query),
+  save stays disabled until it loads, only changed fields are sent (empty
+  clears a field), and save errors are shown in the modal. Verified live
+  read-only against a real service (builder RAILPACK, rest unset — exactly
+  what the old defaults would have overwritten).
+
+## Fix 5 (v6)
+
+- **"تبدیل به Free" button on Trial account cards:** converts an expired
+  Trial workspace to the Free plan through Railway's API
+  (`customerCreateFreePlanSubscription`, customer id resolved from the
+  workspace first) instead of a trip to the dashboard Plans page.
+  Two-step confirm like delete; errors (multi-member workspace, unpaid
+  invoices, another Free workspace) are shown on the card; on success the
+  plan is re-read from Railway and balances refresh. Note Railway requires
+  Serverless (app sleeping) on Free-plan services. Mutation verified in
+  the live schema; the first real conversion is the owner's click.
+
+## Fix 6 (v7)
+
+- **Rename account + copy API token on the account card:** pencil next to
+  the name opens an inline editor (Enter/blur saves, Esc cancels; the hub
+  display name persists across syncs), and a «کپی API» button next to the
+  masked token copies the full token with a «کپی شد» confirmation.
+
+## Deploy on Railway
+
+- **Build command:** `npm ci --include=dev && npm run build`
+  (devDependencies are required at build time: vite, esbuild, tailwind, tsx…)
+- **Start command:** `node build/server.mjs`
+  (`npm start` runs the same with `NODE_ENV=production`; direct `node` is
+  preferred so SIGTERM reaches the state-flush handler.)
+- **Volume:** unchanged — mount at `/data`.
+- **Env vars:** unchanged —
+  `AUTH_FILE_PATH=/data/auth.json`, `STATE_FILE_PATH=/data/hub-state.json`,
+  `NODE_ENV=production`. Optional new: `HUB_METRICS=1` logs one line/minute
+  with upstream calls/min, sync duration, state writes/min and PUT bytes
+  (off by default, near-zero overhead).
+- Existing `auth.json` / `hub-state.json` on the volume load unchanged
+  (old pretty-printed state, old password hashes, existing login sessions all
+  keep working). On first boot, any env-var values previously persisted in
+  the state file are stripped from disk (they are now fetched live).
+- **Rollback:** redeploy the previous version; data files are compatible both
+  ways (the one added auth field is ignored by old builds).
+
+Local dev: `npm ci && npm run dev` (tsx + vite middleware, as before).
+
+## What changed, per phase
+
+### Phase 1 — stop the bleed
+- State store: in-process authoritative cache, coalesced async atomic writes
+  (tmp+rename, compact JSON), all writers through one mutex, bot
+  monitor/offset writes no longer bump `updatedAt` (no more full pull in
+  every browser per bot message). Flush on SIGTERM/SIGINT. 409/`baseUpdatedAt`
+  conflict flow preserved exactly.
+- Credentials cached (no sync disk read+parse per authenticated request).
+- gzip compression; hashed `/assets/*` served `immutable` (1 year),
+  `index.html`/SW/manifest `no-cache`.
+- Timeouts on every fetch (Railway GraphQL 30 s, Telegram poll 35 s, uploads
+  10 min, …). Retries only for idempotent calls — mutations and Telegram
+  sends are never retried (no duplicate deploys/messages).
+- Single-flight per token for account sync (concurrent callers share one
+  fan-out; key is a SHA-256 of the token). Negative caching for failing
+  auditLogs/regions (5 min); bounded/TTL caches.
+- Server-side caps on log/metrics limits.
+- Client: no full-state PUT echo on load/version-pull; per-account change
+  detection (unchanged account ⇒ no re-render, no PUT); `historyMetrics`
+  moved out of persisted state (old state tolerated); lost-save race fixed.
+- Packaging: server compiled with esbuild to `build/server.mjs` (outside the
+  publicly served `dist/`); removed unused `@google/genai`, `autoprefixer`;
+  build tooling moved to devDependencies; single lockfile
+  (`package-lock.json`; `pnpm-lock.yaml` and empty `bun.lock` deleted).
+- Optional `HUB_METRICS=1` counters (see above).
+
+### Phase 2 — cut upstream Railway calls
+- **Lazy env vars** (approved): sync no longer fetches every service's
+  variables. New `POST /api/railway/variables`; the variables modal loads on
+  open (loading/error/retry, 60 s bounded cache, invalidated on edit).
+  Values are no longer persisted in the state file or backups. Bot variable
+  screens fetch live. Domains stay in sync (service cards display them).
+- Sync fan-out merged into one bounded pool (≤6 total, workspaces parallel
+  under the same cap). Typical account (1 workspace/2 projects/3 services):
+  **11–12 GraphQL calls per sync → 8** (formula `1+2W+P+2S` → `1+2W+P+S`).
+- Add-account reuses the validate-token sync (no double fan-out, web + bot).
+- One shared `me` query for validate/sync/plan-limits; plan limits parallel.
+- Target-ID enumeration skipped when IDs are already supplied.
+- Bot: targeted state patches after mutations instead of full re-sync
+  (lifecycle/deploy still re-sync via the shared single-flight).
+- Bot deploy-wait polling backoff 3 s→8 s→15 s; early `UNKNOWN` exit if no
+  deployment appears within 3 min (appeared deployments still wait the full
+  8 min as before).
+- Variable upserts bounded-concurrency ≤4 (bot, DeployModal, NodesView) with
+  failed-variable names reported.
+- Transient domains/deployments/audit failures keep previous data and flag
+  the section stale instead of persisting empty data over good data; auth /
+  project-list failures return 502, never a fake empty account.
+- Not done, on purpose: `deployments(first:100)` page-size cut and
+  repo-info query merge — semantics not provably identical (no `orderBy`;
+  partial-data behavior unknown).
+
+### Phase 3 — polling discipline
+- Version poll, live-deploy poll and the log ticker pause in hidden tabs and
+  catch up immediately on return; metrics/5-min sweep catch up if a full
+  interval was missed. Live-deploy state writes to localStorage only on
+  actual change.
+- `all`-view syncs are **staggered** across the 20 s window (25 accounts ⇒
+  one start every ~800 ms, ≤5 concurrent, each account still every ~20 s).
+  Manual refresh = immediate full sweep. State saves from sync/metrics are
+  capped to ≤1 PUT per 20 s window (user edits still save in 600 ms; flush
+  on tab-hide/pagehide).
+- Client sync gate: no duplicate concurrent sync per account across
+  scheduler/manual/post-action paths; post-action syncs guaranteed a
+  trailing run; last-started-wins result application.
+- Bot monitor: reentrancy guard; failed accounts back off
+  5→10→20→40→60 min (success or any manual sync resets). Budget/credit
+  evaluation still runs every tick on last known data.
+- Version-pull no longer overwrites unsaved local changes (flush first,
+  pull next poll).
+
+### Phase 4 — frontend bundle & rendering
+- Lazy tab/modal chunks + vendor split + hover/idle prefetch.
+  **Initial JS 659 kB (gzip 182) → 326 kB (gzip 101)**; first tab adds
+  ~28 kB (gzip ~8). Service worker precaches all chunks (offline preserved).
+- `motion` replaced by CSS equivalents (sliding pills, fades, drawer) and
+  removed from dependencies (−110 kB total JS).
+- Hub context split into data/ui/logs slices with memoized values; the 4 s
+  log ticker no longer re-renders the whole app; 1 s deploy clocks are leaf
+  components; memoized cards/derivations; debounced searches (180 ms);
+  live-log render window (last 100 + show more; search/copy use full
+  buffer); source tree cleared on DeployModal close; font weights trimmed;
+  duplicate web manifests removed (single PWA manifest); SW off in dev.
+- **Bugfix:** 7 places in NodesView used the selected/target account's token
+  instead of the service-owning account's (domains modal ×4, build config,
+  volume create, project delete) — in `all` view these could hit the wrong
+  account. Fixed.
+- The 2 pre-existing TypeScript errors are fixed; `tsc --noEmit` is clean.
+- Note: `LiveLogsViewer` is not mounted anywhere in the current UI (dead
+  code) — it was optimized but has no user-visible effect until wired to a
+  tab.
+
+### Phase 5 — memory ceilings & robustness
+- **Source upload is now true streaming** to Railway `/up` (Content-Length
+  forwarded, identical framing): the ~500 MB in-RAM transient is gone.
+  250 MB cap enforced mid-stream (JSON 413), max 2 concurrent uploads
+  (third gets JSON 429).
+- Bot archives: 200 MB input caps, gzip-bomb guard (384 MB uncompressed
+  cap), extract once (was twice), async streaming gzip, download caps.
+- Browser source bundling applies ignore rules **before** reading files
+  (ignored files are never read/inflated; `.env`/Dockerfile detection
+  preserved; zip-bomb headers caught).
+- TTL/bounds: bot sessions 24 h idle TTL + 1000 cap; monitor alert maps
+  pruned; all server maps bounded.
+- Auth hardening: hardcoded fallback signing secret removed (pre-setup no
+  token verifies; a random secret is generated and persisted in `auth.json`,
+  mode 0600, rotated on password change; **existing sessions keep working**).
+  Revoked-token set is a bounded LRU (no more full-clear resurrection).
+  Async scrypt (old hashes compatible). Login rate limit: 10 failures /
+  15 min per IP → 429 + `Retry-After` (`trust proxy: 1` for Railway's edge).
+  `/api/telegram/test` now requires login (its only caller is the signed-in
+  UI).
+- Bot lifecycle serialized: stop aborts and awaits poll loops; rapid
+  on/off/on settles to exactly one loop per platform (no duplicate
+  `getUpdates`, no double monitor).
+- Non-admin bot replies throttled (1 per 10 min per chat).
+- Bot update dispatch **kept sequential** on purpose: backgrounding deploy
+  waits would change completion rendering/session semantics and crash
+  redelivery behavior. That is a behavior change needing an explicit
+  decision if wanted.
+
+## Behavior nuances to know
+
+- First load / returning to the tab in `all` view: account refreshes spread
+  across ~20 s instead of bursting (tail accounts up to ~19 s later than the
+  old burst; persisted data is shown meanwhile). Manual refresh is instant.
+- Variables modal does one round-trip on first open (60 s cache after).
+  Backups no longer contain env-var values; restoring an old backup drops
+  them (re-fetched from Railway; unrecoverable from backup if the token is
+  dead).
+- If a Railway token is fixed outside the hub, the bot monitor may take up
+  to 60 min to notice on its own; any manual sync notices instantly.
+- A deployment that first appears >3 min after a bot deploy and then fails
+  gets no failure notification (`UNKNOWN` instead).
+- Mutations are no longer auto-retried: on a flaky network an action that
+  previously succeeded on retry #2 may now surface an error — but it can
+  never execute twice.
+- Oversize source upload returns a JSON 413 (was an HTML error page);
+  displayed source size excludes ignored files, and selections whose bulk
+  is ignored (e.g. big `dist/`) are now accepted.
+- `.env`/Dockerfile larger than 16 MB inside a bot archive are skipped
+  (deploy proceeds without them).
+- With an expired session, "test connection" (Telegram backup) now triggers
+  the normal sign-out instead of silently working.
+- Closing AccountMenu/Telegram modals via back now clears their form
+  (password field no longer retained).
+- Editing `hub-state.json`/`auth.json` externally while the process runs is
+  not picked up until restart (in-process cache). Hard-crash data-loss
+  window is ~100 ms after a write; SIGTERM/SIGINT flush cleanly.
+
+## New files (and why)
+
+- `src/server/stateStore.ts` — rewritten in place (cache/coalescing).
+- `src/server/singleFlight.ts` — request dedup. `src/server/metrics.ts` —
+  `HUB_METRICS` counters. `src/server/railwaySync.ts` — sync fan-out
+  extracted from `server.ts` (testable). `src/server/sourceUpload.ts` —
+  streaming upload + gate. `src/server/bot/monitorBackoff.ts` — backoff
+  singleton shared by monitor/web/bot.
+- `src/utils/concurrency.ts` — bounded pool. `src/utils/polling.ts` —
+  visibility-gated polling. `src/utils/staggerSync.ts` — stagger scheduler +
+  sync gate. `src/utils/backoff.ts`, `src/utils/pollBackoff.ts` — backoff
+  schedules.
+- `src/lazyViews.ts` — lazy chunks + prefetch. `src/components/SlidingPill.tsx`
+  — CSS pill replacing motion. `src/hooks/useDebouncedValue.ts`,
+  `src/hooks/useDelayedUnmount.ts` — search debounce / exit animations.
+  `src/react-attrs.d.ts` — `webkitdirectory` typing.
+
+## Verification done here (not live)
+
+- `tsc --noEmit`: **zero errors** (baseline had 2). `npm run build`: OK.
+- Clean-install simulation (`npm ci --include=dev && npm run build &&
+  npm start`) boots and serves.
+- Compiled-server smoke tests with temp auth/state: health, setup, login
+  (wrong/correct/rate-limited), state GET/PUT, 409 on stale base, version,
+  gzip + cache headers, `/api/telegram/test` 401 unauthenticated, token
+  valid across restart, old-format `auth.json` + pre-upgrade session token,
+  password change invalidates old tokens, SIGTERM flush.
+- 144 stub tests across the five phases (plus separate boot/lifecycle suites) (state cache/coalescing/conflict,
+  single-flight, sync call-count + pool cap, lazy variables shape,
+  stale-section preservation, stagger scheduler/gate, visibility polling,
+  monitor backoff, debounce/unmount hooks, revoked LRU, rate limiter,
+  session TTL, archive caps/extract-once, ignore-before-read, streaming
+  pass-through vs stub upstream, spam throttle, bot lifecycle single-loop).
+  Test scripts are **not** in this package.
+
+## NOT tested here — needs live check
+
+Nothing was run against real Railway/Telegram/Bale. First live checks, in
+order: dashboard load + `all`-view sync (watch `HUB_METRICS=1` if enabled),
+open a service's variables (load/edit/delete), add an account, one source
+deploy from web and one from the bot (streaming upload proof), GitHub/compose
+deploy, restart/stop/delete service, domains + volumes, metrics tab, budget
+alert, bot menus + a mutation + backup/restore on both platforms, login
+after redeploy (session survives), container restart (state intact).

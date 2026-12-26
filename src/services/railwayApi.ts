@@ -48,6 +48,9 @@ export interface ValidateTokenResponse {
     projectsCount: number;
     servicesCount: number;
     projects?: any[];
+    /** True when validate's project sync failed; projects is empty and the
+     *  regular sync sweep will fill them in. */
+    projectsSyncFailed?: boolean;
   };
   error?: string;
 }
@@ -83,6 +86,7 @@ export async function syncRailwayProjects(token: string): Promise<{
   creditUsed?: number | null;
   creditRemaining?: number | null;
   plan?: string | null;
+  staleSections?: { domains: string[]; deployments: string[]; auditWorkspaces: string[] };
   httpStatus?: number;
 }> {
   try {
@@ -114,12 +118,18 @@ export async function executeRailwayGraphQL(token: string, query: string, variab
   }
 }
 
-export async function createRailwayProject(token: string, name: string, description?: string) {
+export async function createRailwayProject(
+  token: string,
+  name: string,
+  description?: string,
+  workspaceId?: string
+) {
   try {
     const res = await fetch('/api/railway/project/create', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token, name, description }),
+      // workspaceId lets the server skip its workspace enumeration call.
+      body: JSON.stringify({ token, name, description, workspaceId: workspaceId || undefined }),
     });
     const data = await res.json();
     // Preserve the HTTP status and our own limit-reached error code so callers can react
@@ -395,6 +405,76 @@ export async function deleteRailwayService(params: {
   }
 }
 
+/* ------------------------------------------------ lazy service variables
+ * Sync no longer carries env vars; they are fetched per service when a
+ * variables view opens. This bounded in-memory cache (64 services, 60s TTL)
+ * makes reopening a modal instant without persisting secret values anywhere.
+ * Entries are invalidated after upsert/delete and on manual refresh; a
+ * forced fetch always bypasses it. Concurrent opens share one request. */
+const VARIABLES_CACHE_MAX = 64;
+const VARIABLES_CACHE_TTL_MS = 60_000;
+const variablesCache = new Map<string, { vars: Record<string, string>; at: number }>();
+const variablesInFlight = new Map<string, Promise<{ variables?: Record<string, string>; error?: string }>>();
+
+export function peekCachedServiceVariables(serviceId: string): Record<string, string> | null {
+  const entry = variablesCache.get(serviceId);
+  if (!entry || Date.now() - entry.at >= VARIABLES_CACHE_TTL_MS) return null;
+  return entry.vars;
+}
+
+export function setCachedServiceVariables(serviceId: string, vars: Record<string, string>): void {
+  variablesCache.delete(serviceId);
+  variablesCache.set(serviceId, { vars, at: Date.now() });
+  while (variablesCache.size > VARIABLES_CACHE_MAX) {
+    const oldest = variablesCache.keys().next().value;
+    if (oldest === undefined) break;
+    variablesCache.delete(oldest);
+  }
+}
+
+export function invalidateServiceVariables(serviceId?: string): void {
+  if (serviceId) variablesCache.delete(serviceId);
+  else variablesCache.clear();
+}
+
+/** Fetches one service's real variables (RAILWAY_* already stripped
+ *  server-side). Returns { error } on failure — never a false-empty map. */
+export async function getRailwayServiceVariables(
+  params: { token: string; projectId: string; serviceId: string; environmentId?: string },
+  opts: { force?: boolean } = {}
+): Promise<{ variables?: Record<string, string>; environmentId?: string; error?: string }> {
+  if (!opts.force) {
+    const cached = peekCachedServiceVariables(params.serviceId);
+    if (cached) return { variables: cached };
+    const inFlight = variablesInFlight.get(params.serviceId);
+    if (inFlight) return inFlight;
+  }
+  let request!: Promise<{ variables?: Record<string, string>; environmentId?: string; error?: string }>;
+  request = (async () => {
+    try {
+      const res = await fetch('/api/railway/variables', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || data?.error || !data?.variables || typeof data.variables !== 'object') {
+        return { error: data?.error || `دریافت متغیرها از ریلوی ناموفق بود (HTTP ${res.status})` };
+      }
+      setCachedServiceVariables(params.serviceId, data.variables);
+      return { variables: data.variables as Record<string, string>, environmentId: data.environmentId };
+    } catch (err: any) {
+      return { error: err.message || 'دریافت متغیرها از ریلوی ناموفق بود' };
+    } finally {
+      if (variablesInFlight.get(params.serviceId) === request) {
+        variablesInFlight.delete(params.serviceId);
+      }
+    }
+  })();
+  variablesInFlight.set(params.serviceId, request);
+  return request;
+}
+
 export async function upsertRailwayVariable(params: {
   token: string;
   projectId: string;
@@ -641,6 +721,58 @@ export async function issueRailwayCustomDomainCert(params: {
     return await res.json();
   } catch (err: any) {
     return { errors: [{ message: err.message || 'Certificate issuance failed' }] };
+  }
+}
+
+/** Convert an expired-Trial account to the Free plan via Railway's API. */
+export async function convertRailwayAccountToFree(params: {
+  token: string;
+  workspaceId?: string;
+}): Promise<{ ok?: boolean; planBefore?: string | null; planAfter?: string | null; error?: string }> {
+  try {
+    const res = await fetch('/api/railway/account/convert-to-free', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.error) {
+      return { error: data.error || 'تبدیل به پلن Free ناموفق بود.' };
+    }
+    return data;
+  } catch (err: any) {
+    return { error: err.message || 'تبدیل به پلن Free ناموفق بود.' };
+  }
+}
+
+export interface RailwayInstanceConfig {
+  builder: string | null;
+  buildCommand: string | null;
+  startCommand: string | null;
+  rootDirectory: string | null;
+  healthcheckPath: string | null;
+}
+
+/** Current build/run config of a service, straight from Railway. */
+export async function fetchRailwayServiceInstanceConfig(params: {
+  token: string;
+  projectId?: string;
+  serviceId: string;
+  environmentId?: string;
+}): Promise<{ config?: RailwayInstanceConfig; error?: string }> {
+  try {
+    const res = await fetch('/api/railway/service/instance-config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.error) {
+      return { error: data.error || 'خواندن تنظیمات بیلد از ریلوی ناموفق بود.' };
+    }
+    return { config: data.config };
+  } catch (err: any) {
+    return { error: err.message || 'خواندن تنظیمات بیلد از ریلوی ناموفق بود.' };
   }
 }
 

@@ -1,6 +1,7 @@
 import React from 'react';
 import { Layers, Activity, BarChart3, Wallet, LucideIcon } from 'lucide-react';
-import { useHub } from '../context/HubContext';
+import { useHubUI } from '../context/HubContext';
+import { preloadTab } from '../lazyViews';
 
 interface TabItem {
   id: 'dashboard' | 'nodes' | 'metrics' | 'accounts';
@@ -10,7 +11,7 @@ interface TabItem {
 }
 
 export const MobileTabBar: React.FC = () => {
-  const { activeTab, setActiveTab, accounts } = useHub();
+  const { activeTab, setActiveTab, hasLowCreditAccount } = useHubUI();
 
   const tabs: TabItem[] = [
     { id: 'dashboard', label: 'داشبورد', icon: Layers },
@@ -20,7 +21,7 @@ export const MobileTabBar: React.FC = () => {
       id: 'accounts',
       label: 'اکانت‌ها',
       icon: Wallet,
-      badge: accounts.some((a) => a.creditRemaining < 0.2 && a.creditRemaining > 0),
+      badge: hasLowCreditAccount,
     },
   ];
 
@@ -46,6 +47,8 @@ export const MobileTabBar: React.FC = () => {
               <button
                 key={tab.id}
                 type="button"
+                onTouchStart={() => preloadTab(tab.id)}
+                onMouseEnter={() => preloadTab(tab.id)}
                 onClick={() => setActiveTab(tab.id)}
                 className={`relative z-10 flex flex-col items-center justify-center py-1.5 px-1 rounded-xl transition-colors duration-150 focus:outline-none ${
                   isActive ? 'text-white font-bold' : 'text-slate-400 hover:text-slate-100'

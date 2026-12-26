@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   BarChart3,
   Cpu,
@@ -6,27 +6,19 @@ import {
   Activity,
   Server,
 } from 'lucide-react';
-import { useHub } from '../context/HubContext';
+import { useHubData, useHubUI } from '../context/HubContext';
 import { MetricDataPoint } from '../types';
 import { ServiceIcon, isIconUrl } from './ServiceIcon';
 
-export const MetricsDashboard: React.FC = () => {
-  const { allServices, accounts, activeAccountId } = useHub();
-  const [selectedServiceId, setSelectedServiceId] = useState<string>(allServices[0]?.id || 'all');
+interface AreaChartProps {
+  data: MetricDataPoint[];
+  dataKey: 'cpu' | 'memory' | 'requests';
+  color: string;
+  maxValue: number;
+  unit: string;
+}
 
-  const activeServices = allServices.filter(
-    (s) => activeAccountId === 'all' || s.accountId === activeAccountId
-  );
-
-  const currentService = allServices.find((s) => s.id === selectedServiceId) || allServices[0];
-
-  const renderAreaChart = (
-    data: MetricDataPoint[],
-    dataKey: 'cpu' | 'memory' | 'requests',
-    color: string,
-    maxValue: number,
-    unit: string
-  ) => {
+const AreaChart = React.memo<AreaChartProps>(({ data, dataKey, color, maxValue, unit }) => {
     if (!data || data.length === 0) {
       return (
         <div className="flex h-36 sm:h-40 items-center justify-center text-xs text-slate-400">
@@ -125,7 +117,31 @@ export const MetricsDashboard: React.FC = () => {
         </div>
       </div>
     );
-  };
+});
+
+export const MetricsDashboard: React.FC = () => {
+  const { allServices, accounts, serviceHistoryMetrics } = useHubData();
+  const { activeAccountId } = useHubUI();
+  const [selectedServiceId, setSelectedServiceId] = useState<string>(allServices[0]?.id || 'all');
+
+  const activeServices = useMemo(
+    () => allServices.filter((s) => activeAccountId === 'all' || s.accountId === activeAccountId),
+    [allServices, activeAccountId]
+  );
+
+  const currentService = useMemo(
+    () => allServices.find((s) => s.id === selectedServiceId) || allServices[0],
+    [allServices, selectedServiceId]
+  );
+  const currentHistory =
+    (currentService && serviceHistoryMetrics[currentService.id]) ||
+    currentService?.historyMetrics ||
+    [];
+
+  const accountNameById = useMemo(
+    () => new Map(accounts.map((a) => [a.id, a.name])),
+    [accounts]
+  );
 
   return (
     <div className="space-y-5 pb-20 lg:pb-8 w-full max-w-full overflow-hidden">
@@ -182,13 +198,7 @@ export const MetricsDashboard: React.FC = () => {
               </span>
             </div>
 
-            {renderAreaChart(
-              currentService.historyMetrics || [],
-              'cpu',
-              '#38BDF8',
-              100,
-              '%'
-            )}
+            <AreaChart data={currentHistory} dataKey="cpu" color="#38BDF8" maxValue={100} unit="%" />
           </div>
 
           {/* Chart 2: RAM */}
@@ -214,13 +224,13 @@ export const MetricsDashboard: React.FC = () => {
               </span>
             </div>
 
-            {renderAreaChart(
-              currentService.historyMetrics || [],
-              'memory',
-              '#818CF8',
-              currentService.memoryLimit || 512,
-              'MB'
-            )}
+            <AreaChart
+              data={currentHistory}
+              dataKey="memory"
+              color="#818CF8"
+              maxValue={currentService.memoryLimit || 512}
+              unit="MB"
+            />
           </div>
 
           {/* Chart 3: Requests */}
@@ -240,13 +250,7 @@ export const MetricsDashboard: React.FC = () => {
               </div>
             </div>
 
-            {renderAreaChart(
-              currentService.historyMetrics || [],
-              'requests',
-              '#34D399',
-              60,
-              'req/s'
-            )}
+            <AreaChart data={currentHistory} dataKey="requests" color="#34D399" maxValue={60} unit="req/s" />
           </div>
 
           {/* Node Hardware Spec */}
@@ -322,7 +326,7 @@ export const MetricsDashboard: React.FC = () => {
             </thead>
             <tbody className="divide-y divide-white/[0.06]">
               {allServices.map((s) => {
-                const acc = accounts.find((a) => a.id === s.accountId);
+                const accName = accountNameById.get(s.accountId);
                 const isSelected = currentService?.id === s.id;
                 return (
                   <tr
@@ -338,7 +342,7 @@ export const MetricsDashboard: React.FC = () => {
                         {s.name}
                       </span>
                     </td>
-                    <td className="py-2.5 px-2 text-slate-400 truncate max-w-[90px]">{acc?.name}</td>
+                    <td className="py-2.5 px-2 text-slate-400 truncate max-w-[90px]">{accName}</td>
                     <td className="py-2.5 px-2">
                       <span
                         className={`text-[10px] font-semibold ${

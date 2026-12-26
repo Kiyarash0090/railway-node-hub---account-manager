@@ -12,6 +12,9 @@ import {
 import { INITIAL_ACCOUNTS, INITIAL_LOGS } from '../constants/initialData';
 import { validateRailwayToken, syncRailwayProjects, deleteRailwayProject, restartRailwayService, redeployRailwayService, manualUpdateRailwayService, stopRailwayService, deleteRailwayService, getRailwayServiceMetrics, getRailwayDeployments, getRailwayBuildLogs } from '../services/railwayApi';
 import { extractApiError } from '../utils/githubRepo';
+import { mapWithLimit, BoundedPool } from '../utils/concurrency';
+import { startVisibilityGatedPoll, saveDelayMs } from '../utils/polling';
+import { StaggerScheduler, SyncGate } from '../utils/staggerSync';
 import { apiFetch as fetch } from '../services/authApi';
 import { notifyTelegram } from '../services/telegramApi';
 
@@ -113,43 +116,150 @@ function isDeploymentSettled(srv: RailwayService): boolean {
 
 /** Runs `fn` over `items` with at most `limit` in flight (used to sync accounts
  *  concurrently instead of one Railway-slow call after another). */
-async function runWithConcurrency<T>(items: T[], limit: number, fn: (item: T) => Promise<void>) {
-  let cursor = 0;
-  const workers = Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, async () => {
-    while (true) {
-      const i = cursor++;
-      if (i >= items.length) break;
-      await fn(items[i]);
+const runWithConcurrency = mapWithLimit;
+
+/** Shallow equality for deploy states, ignoring the updatedAt stamp and
+ *  comparing stageTimestamps by value. Used to skip the localStorage
+ *  write + re-render when the live-deploy poll reports no change. */
+function deployStateUnchanged(a: ServiceDeployState, b: ServiceDeployState): boolean {
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  for (const key of keys) {
+    if (key === 'updatedAt') continue;
+    const av = (a as unknown as Record<string, unknown>)[key];
+    const bv = (b as unknown as Record<string, unknown>)[key];
+    if (key === 'stageTimestamps') {
+      const at = (av || {}) as Record<string, unknown>;
+      const bt = (bv || {}) as Record<string, unknown>;
+      const stageKeys = new Set([...Object.keys(at), ...Object.keys(bt)]);
+      for (const sk of stageKeys) {
+        if (at[sk] !== bt[sk]) return false;
+      }
+      continue;
     }
-  });
-  await Promise.all(workers);
+    if (av !== bv) return false;
+  }
+  return true;
 }
 
-interface HubContextType {
+/** Fingerprint of the persistable state, ignoring fields that must never
+ *  trigger a save by themselves: `historyMetrics` (live telemetry, kept in
+ *  non-persisted state), `lastChecked` (a sync timestamp), `envVars`
+ *  (variable values are fetched lazily and never persisted) and the
+ *  transient stale-section flags. Two states
+ *  with the same fingerprint are identical as far as the server is
+ *  concerned, so no PUT is needed. */
+export function stateFingerprint(accounts: RailwayAccount[], alerts: AlertNotification[]): string {
+  return JSON.stringify({ accounts, alerts }, (key, value) =>
+    key === 'historyMetrics' || key === 'lastChecked' || key === 'envVars' ||
+    key === 'domainsStale' || key === 'deploymentsStale'
+      ? undefined
+      : value
+  );
+}
+
+export function accountFingerprint(account: RailwayAccount): string {
+  return JSON.stringify(account, (key, value) =>
+    key === 'historyMetrics' || key === 'lastChecked' || key === 'envVars' ||
+    key === 'domainsStale' || key === 'deploymentsStale'
+      ? undefined
+      : value
+  );
+}
+
+/** Remove historyMetrics from accounts (old persisted state may contain it)
+ *  and collect it into the non-persisted per-service map, so telemetry
+ *  history survives the move without being written back to the server. */
+export function extractHistoryMetrics(accounts: RailwayAccount[]): {
   accounts: RailwayAccount[];
-  activeAccountId: string; // 'all' or specific account id
+  history: Record<string, MetricDataPoint[]>;
+} {
+  const history: Record<string, MetricDataPoint[]> = {};
+  let changed = false;
+  const nextAccounts = accounts.map((acc) => {
+    let accChanged = false;
+    const projects = (acc.projects || []).map((proj) => {
+      let projChanged = false;
+      const services = (proj.services || []).map((srv) => {
+        let next = srv;
+        if (Array.isArray(srv.historyMetrics) && srv.historyMetrics.length > 0) {
+          history[srv.id] = srv.historyMetrics;
+          projChanged = true;
+          // Keep the field present-but-empty for type/UI compatibility; the
+          // real series lives in serviceHistoryMetrics state.
+          next = { ...next, historyMetrics: [] };
+        }
+        // Legacy persisted envVars: variable values are lazy now and must
+        // never be re-PUT; drop them on load (server strips them too).
+        if (srv.envVars && Object.keys(srv.envVars).length > 0) {
+          projChanged = true;
+          next = { ...next, envVars: {} };
+        }
+        return next;
+      });
+      if (projChanged) {
+        accChanged = true;
+        return { ...proj, services };
+      }
+      return proj;
+    });
+    if (accChanged) {
+      changed = true;
+      return { ...acc, projects };
+    }
+    return acc;
+  });
+  return { accounts: changed ? nextAccounts : accounts, history };
+}
+
+/** Accounts as sent to the server: historyMetrics stripped entirely,
+ *  envVars emptied (values are lazy-fetched, never persisted) and transient
+ *  stale-section flags removed. */
+export function stripForPersist(accounts: RailwayAccount[]): RailwayAccount[] {
+  return accounts.map((acc) => ({
+    ...acc,
+    projects: (acc.projects || []).map((proj) => ({
+      ...proj,
+      services: (proj.services || []).map((srv) => {
+        const {
+          historyMetrics: _ignored,
+          domainsStale: _domainsStale,
+          deploymentsStale: _deploymentsStale,
+          ...rest
+        } = srv;
+        return { ...rest, envVars: {} } as RailwayService;
+      }),
+    })),
+  }));
+}
+
+/**
+ * The hub state is split into three contexts so a change in one slice does
+ * not re-render consumers of the others:
+ *  - data: accounts/services/deploy state + actions (changes on sync)
+ *  - ui:   tab/account selection, theme, back-button stack (changes rarely)
+ *  - logs: the live log buffer (appends every few seconds while streaming)
+ * `addLog` is also exposed from the data slice: it is a stable callback, and
+ * components that only *write* logs must not subscribe to the log buffer.
+ */
+interface HubDataContextType {
+  accounts: RailwayAccount[];
   activeAccount: RailwayAccount | null;
   alerts: AlertNotification[];
-  logs: LogEntry[];
-  isStreamingLogs: boolean;
   isSyncingProjects: boolean;
-  activeTab: 'dashboard' | 'accounts' | 'nodes' | 'metrics' | 'alerts';
-  theme: 'dark' | 'light';
   deployJob: DeployJobState | null;
   setDeployJob: React.Dispatch<React.SetStateAction<DeployJobState | null>>;
   serviceDeployStates: Record<string, ServiceDeployState>;
   setServiceDeployState: (serviceId: string, state: ServiceDeployState | null) => void;
-
-  // Mobile Back Button Navigation
-  registerBackHandler: (handler: () => boolean | void) => () => void;
-  goBack: () => boolean;
-  showExitToast: boolean;
+  /** Live per-service telemetry history. Deliberately NOT part of persisted
+   *  accounts: writing it there forced a full-state PUT every metrics tick. */
+  serviceHistoryMetrics: Record<string, MetricDataPoint[]>;
 
   // Account Actions
-  setActiveAccountId: (id: string) => void;
-  setActiveTab: (tab: 'dashboard' | 'accounts' | 'nodes' | 'metrics' | 'alerts') => void;
-  toggleTheme: () => void;
-  syncAccountProjects: (accountId?: string) => Promise<void>;
+  /** Manual sync. Shares an in-flight sync of the same account instead of
+   *  duplicating it; pass trailing:true after a mutating action (deploy,
+   *  delete) so a sync that started before the action is followed by one
+   *  more that is guaranteed to see its result. */
+  syncAccountProjects: (accountId?: string, opts?: { trailing?: boolean }) => Promise<void>;
   addAccount: (accountData: {
     name?: string;
     token: string;
@@ -194,12 +304,10 @@ interface HubContextType {
   clearAlerts: () => void;
   
   // Logs & Live Feed
-  setIsStreamingLogs: (streaming: boolean) => void;
   addLog: (log: Omit<LogEntry, 'id' | 'timestamp'>) => void;
   /** Volume ids this app deleted — Railway's `project.volumes` still lists them. */
   deletedVolumeIds: string[];
   markVolumeDeleted: (volumeId: string) => void;
-  clearLogs: () => void;
   
   // Aggregate Metrics & Stats
   allServices: RailwayService[];
@@ -211,7 +319,35 @@ interface HubContextType {
   stoppedServicesCount: number;
 }
 
-const HubContext = createContext<HubContextType | undefined>(undefined);
+interface HubUIContextType {
+  activeAccountId: string; // 'all' or specific account id
+  setActiveAccountId: (id: string) => void;
+  activeTab: 'dashboard' | 'accounts' | 'nodes' | 'metrics' | 'alerts';
+  setActiveTab: (tab: 'dashboard' | 'accounts' | 'nodes' | 'metrics' | 'alerts') => void;
+  theme: 'dark' | 'light';
+  toggleTheme: () => void;
+  // Mobile Back Button Navigation
+  registerBackHandler: (handler: () => boolean | void) => () => void;
+  goBack: () => boolean;
+  showExitToast: boolean;
+  /** Derived badge flag for the mobile tab bar, kept here (a boolean that
+   *  flips rarely) so the tab bar need not subscribe to account syncs. */
+  hasLowCreditAccount: boolean;
+}
+
+interface HubLogsContextType {
+  logs: LogEntry[];
+  isStreamingLogs: boolean;
+  setIsStreamingLogs: (streaming: boolean) => void;
+  addLog: (log: Omit<LogEntry, 'id' | 'timestamp'>) => void;
+  clearLogs: () => void;
+}
+
+type HubContextType = HubDataContextType & HubUIContextType & HubLogsContextType;
+
+const HubDataContext = createContext<HubDataContextType | undefined>(undefined);
+const HubUIContext = createContext<HubUIContextType | undefined>(undefined);
+const HubLogsContext = createContext<HubLogsContextType | undefined>(undefined);
 
 const DEPLOY_JOB_STORAGE_KEY = 'railway_hub_deploy_job_v1';
 const THEME_STORAGE_KEY = 'railway_hub_theme_v4';
@@ -236,6 +372,9 @@ export type HubTab = (typeof HUB_TABS)[number];
 export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   // 1. Accounts State (loaded from server after auth)
   const [accounts, setAccounts] = useState<RailwayAccount[]>(INITIAL_ACCOUNTS);
+  const [serviceHistoryMetrics, setServiceHistoryMetrics] = useState<
+    Record<string, MetricDataPoint[]>
+  >({});
 
   // Both selections restore from localStorage so a refresh lands the user back
   // on the account/tab they were on. A stale account id (deleted account) is
@@ -399,14 +538,29 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const setServiceDeployState = useCallback((serviceId: string, state: ServiceDeployState | null) => {
     setServiceDeployStates((prev) => {
-      const next = { ...prev };
       if (!state) {
+        if (!(serviceId in prev)) return prev;
+        const next = { ...prev };
         delete next[serviceId];
-      } else {
-        // A caller that anchors the build's start (the live poller) keeps its
-        // timestamp; everything else is stamped now.
-        next[serviceId] = { ...state, updatedAt: state.updatedAt ?? Date.now() };
+        try {
+          localStorage.setItem(SERVICE_DEPLOY_STATES_STORAGE_KEY, JSON.stringify(next));
+        } catch (e) {}
+        return next;
       }
+      // A caller that anchors the build's start (the live poller) keeps its
+      // timestamp; everything else is stamped now.
+      const candidate: ServiceDeployState = {
+        ...state,
+        updatedAt: state.updatedAt ?? Date.now(),
+      };
+      // The live-deploy poll calls this every 5s per live service, usually
+      // with an identical state. Writing localStorage (and re-rendering,
+      // and resetting the TTL timers) on no change was pure churn — keep
+      // the existing object when nothing actually changed. updatedAt is
+      // excluded: a fresh stamp alone is not a change worth persisting.
+      const existing = prev[serviceId];
+      if (existing && deployStateUnchanged(existing, candidate)) return prev;
+      const next = { ...prev, [serviceId]: candidate };
       try {
         localStorage.setItem(SERVICE_DEPLOY_STATES_STORAGE_KEY, JSON.stringify(next));
       } catch (e) {}
@@ -456,6 +610,10 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Server-side state: ready flag + load on mount (auth cookie already set by AuthGate)
   const [stateReady, setStateReady] = useState(false);
   const lastServerVersionRef = useRef<string | null>(null);
+  /** Fingerprint of the state the server is known to hold. The save effect
+   *  only PUTs when the current fingerprint differs (dirty flag), which is
+   *  what stops initial-load / version-poll pulls echoing back as PUTs. */
+  const lastPersistedFingerprintRef = useRef<string | null>(null);
   // Track recently deleted projects to prevent them from being restored by sync/polling
   const recentlyDeletedProjectsRef = useRef<Set<string>>(new Set());
 
@@ -480,8 +638,25 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (!res.ok) throw new Error(`state ${res.status}`);
           const data = await res.json();
           if (cancelled) return;
-          if (Array.isArray(data.accounts)) setAccounts(data.accounts as RailwayAccount[]);
-          if (Array.isArray(data.alerts)) setAlerts(data.alerts as AlertNotification[]);
+          const loadedAccounts = Array.isArray(data.accounts)
+            ? extractHistoryMetrics(data.accounts as RailwayAccount[])
+            : null;
+          const loadedAlerts = Array.isArray(data.alerts)
+            ? (data.alerts as AlertNotification[])
+            : [];
+          if (loadedAccounts) {
+            setAccounts(loadedAccounts.accounts);
+            if (Object.keys(loadedAccounts.history).length > 0) {
+              setServiceHistoryMetrics((prev) => ({ ...loadedAccounts.history, ...prev }));
+            }
+          }
+          if (Array.isArray(data.alerts)) setAlerts(loadedAlerts);
+          // Mark exactly what the server already has as persisted, so the
+          // initial load does not echo straight back as a full-state PUT.
+          lastPersistedFingerprintRef.current = stateFingerprint(
+            loadedAccounts?.accounts ?? [],
+            loadedAlerts
+          );
           lastServerVersionRef.current = typeof data.updatedAt === 'string' ? data.updatedAt : null;
           if (!cancelled) setStateReady(true);
           return;
@@ -506,102 +681,234 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Debounced persist to server (skip until initial load finishes). Sends
   // baseUpdatedAt so the server returns 409 when another writer (bot) changed
   // state since we last read it; we then merge instead of clobbering.
+  //
+  // Dirty-flag discipline: a PUT is scheduled only when the current state
+  // fingerprint differs from what the server is known to hold. Initial load
+  // and version-poll pulls set the fingerprint to the pulled state, so they
+  // never echo back as a full-state PUT; a sync sweep that changed nothing
+  // (fingerprint ignores lastChecked/historyMetrics) doesn't either.
   const saveInFlightRef = useRef(false);
-  useEffect(() => {
-    if (!stateReady) return;
-    const t = setTimeout(() => {
-      (async () => {
-        // Prevent concurrent saves that cause 409 loops
-        if (saveInFlightRef.current) return;
-        saveInFlightRef.current = true;
-        try {
-          const baseUpdatedAt = lastServerVersionRef.current;
-          const res = await fetch('/api/state', {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ accounts, alerts, baseUpdatedAt }),
-          });
-          if (res.status === 409) {
-            const body = await res.json();
-            if (body?.code === 'STATE_CONFLICT' && body.state) {
-              // Merge: keep our version for accounts we know, add unknowns from server.
-              // Project-level merge: if local deleted a project, keep it deleted.
-              const serverAccounts: RailwayAccount[] = body.state.accounts || [];
-              const serverAlerts: AlertNotification[] = body.state.alerts || [];
-              const serverIds = new Set(serverAccounts.map((a: any) => a.id));
-              const localIds = new Set(accounts.map((a: any) => a.id));
+  const saveTimerRef = useRef<number | null>(null);
+  /** When the current unsaved change first appeared. Staggered sync can
+   *  dirty the state every ~800ms for a whole 20s window — wider than
+   *  the 600ms debounce, so a plain debounce would fire a full PUT
+   *  between accounts. Sync-origin changes (flagged via
+   *  syncOriginChangeRef) save once per 20s max-wait window instead;
+   *  user edits keep the 600ms debounce. See saveDelayMs. */
+  const firstDirtyAtRef = useRef<number | null>(null);
+  /** Set by sync/metrics applies just before setAccounts; consumed by
+   *  the save effect to pick the save delay for that change. */
+  const syncOriginChangeRef = useRef(false);
+  const latestStateRef = useRef({ accounts, alerts });
+  latestStateRef.current = { accounts, alerts };
 
-              // Merge accounts with project-level awareness
-              const mergedAccounts = [
-                // Add server accounts that client doesn't know about
-                ...serverAccounts.filter((a: any) => !localIds.has(a.id)),
-                // Keep all local accounts (they have the latest changes)
-                ...accounts.map((localAcc) => {
-                  const serverAcc = serverAccounts.find((sa: any) => sa.id === localAcc.id);
-                  if (!serverAcc) return localAcc;
+  const runSave = useCallback(async () => {
+    // A save already in flight is not dropped: when it finishes it re-checks
+    // the fingerprint and reschedules if newer changes arrived meanwhile.
+    if (saveInFlightRef.current) return;
+    const { accounts: curAccounts, alerts: curAlerts } = latestStateRef.current;
+    const fingerprint = stateFingerprint(curAccounts, curAlerts);
+    if (fingerprint === lastPersistedFingerprintRef.current) return;
+    saveInFlightRef.current = true;
+    try {
+      const baseUpdatedAt = lastServerVersionRef.current;
+      const res = await fetch('/api/state', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          accounts: stripForPersist(curAccounts),
+          alerts: curAlerts,
+          baseUpdatedAt,
+        }),
+      });
+      if (res.status === 409) {
+        const body = await res.json();
+        if (body?.code === 'STATE_CONFLICT' && body.state) {
+          // Merge: keep our version for accounts we know, add unknowns from server.
+          // Project-level merge: if local deleted a project, keep it deleted.
+          const serverRaw: RailwayAccount[] = body.state.accounts || [];
+          const { accounts: serverAccounts, history } = extractHistoryMetrics(serverRaw);
+          const serverAlerts: AlertNotification[] = body.state.alerts || [];
+          const local = latestStateRef.current;
+          const localIds = new Set(local.accounts.map((a: any) => a.id));
 
-                  // Merge projects: local deletions win, server additions win
-                  // But respect recently deleted projects - don't restore them
-                  const localProjIds = new Set(localAcc.projects.map(p => p.id));
-                  const serverProjIds = new Set(serverAcc.projects?.map((p: any) => p.id) || []);
+          const mergedAccounts = [
+            // Add server accounts that client doesn't know about
+            ...serverAccounts.filter((a: any) => !localIds.has(a.id)),
+            // Keep all local accounts (they have the latest changes)
+            ...local.accounts.map((localAcc) => {
+              const serverAcc = serverAccounts.find((sa: any) => sa.id === localAcc.id);
+              if (!serverAcc) return localAcc;
 
-                  const mergedProjects = [
-                    // Keep all local projects (including local deletions)
-                    ...localAcc.projects,
-                    // Add server projects that local doesn't have (and weren't recently deleted)
-                    ...(serverAcc.projects || []).filter((sp: any) =>
-                      !localProjIds.has(sp.id) && !recentlyDeletedProjectsRef.current.has(sp.id)
-                    )
-                  ];
-
-                  return { ...localAcc, projects: mergedProjects };
-                }),
+              // Merge projects: local deletions win, server additions win,
+              // but respect recently deleted projects - don't restore them.
+              const localProjIds = new Set(localAcc.projects.map((p) => p.id));
+              const mergedProjects = [
+                ...localAcc.projects,
+                ...(serverAcc.projects || []).filter(
+                  (sp: any) =>
+                    !localProjIds.has(sp.id) && !recentlyDeletedProjectsRef.current.has(sp.id)
+                ),
               ];
 
-              const mergedAlerts = [...alerts, ...serverAlerts.filter((al) => !alerts.some((x) => x.id === al.id))];
-              setAccounts(mergedAccounts);
-              setAlerts(mergedAlerts);
-              lastServerVersionRef.current = typeof body.state.updatedAt === 'string' ? body.state.updatedAt : null;
-            }
-            return;
-          }
-          if (res.ok) {
-            const saved = await res.json();
-            if (typeof saved?.updatedAt === 'string') lastServerVersionRef.current = saved.updatedAt;
-          }
-        } catch (e) {
-          console.error('Failed to save state to server', e);
-        } finally {
-          saveInFlightRef.current = false;
-        }
-      })();
-    }, 600);
-    return () => clearTimeout(t);
-  }, [accounts, alerts, stateReady]);
+              return { ...localAcc, projects: mergedProjects };
+            }),
+          ];
 
-  // Poll the server state version so bot-made changes show up in the UI.
+          const mergedAlerts = [
+            ...local.alerts,
+            ...serverAlerts.filter((al) => !local.alerts.some((x) => x.id === al.id)),
+          ];
+          if (Object.keys(history).length > 0) {
+            setServiceHistoryMetrics((prev) => ({ ...history, ...prev }));
+          }
+          // The server holds the pre-merge state; the merged state differs
+          // from it, so the save effect will PUT the merge with the new base.
+          lastPersistedFingerprintRef.current = stateFingerprint(serverAccounts, serverAlerts);
+          setAccounts(mergedAccounts);
+          setAlerts(mergedAlerts);
+          lastServerVersionRef.current =
+            typeof body.state.updatedAt === 'string' ? body.state.updatedAt : null;
+        }
+        return;
+      }
+      if (res.ok) {
+        const saved = await res.json();
+        if (typeof saved?.updatedAt === 'string') lastServerVersionRef.current = saved.updatedAt;
+        lastPersistedFingerprintRef.current = fingerprint;
+      }
+    } catch (e) {
+      console.error('Failed to save state to server', e);
+    } finally {
+      saveInFlightRef.current = false;
+      // Changes that arrived while this save was in flight (or a 409 merge)
+      // still need persisting — reschedule instead of dropping them.
+      const latest = latestStateRef.current;
+      if (
+        stateFingerprint(latest.accounts, latest.alerts) !==
+        lastPersistedFingerprintRef.current
+      ) {
+        if (firstDirtyAtRef.current === null) firstDirtyAtRef.current = Date.now();
+        if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = window.setTimeout(
+          () => void runSaveRef.current(),
+          saveDelayMs(firstDirtyAtRef.current, Date.now())
+        );
+      } else {
+        firstDirtyAtRef.current = null;
+      }
+    }
+  }, []);
+
+  const runSaveRef = useRef(runSave);
+  runSaveRef.current = runSave;
+
   useEffect(() => {
     if (!stateReady) return;
-    const iv = setInterval(async () => {
+    if (stateFingerprint(accounts, alerts) === lastPersistedFingerprintRef.current) {
+      firstDirtyAtRef.current = null;
+      syncOriginChangeRef.current = false;
+      return;
+    }
+    if (firstDirtyAtRef.current === null) firstDirtyAtRef.current = Date.now();
+    const syncOrigin = syncOriginChangeRef.current;
+    syncOriginChangeRef.current = false;
+    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = window.setTimeout(
+      () => void runSave(),
+      saveDelayMs(firstDirtyAtRef.current, Date.now(), syncOrigin ? 20_000 : 600)
+    );
+    return () => {
+      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+    };
+  }, [accounts, alerts, stateReady, runSave]);
+
+  // The max-wait cap can hold a save for up to 20s under continuous sync
+  // churn; never let that window swallow a change when the tab goes away.
+  useEffect(() => {
+    if (!stateReady) return;
+    const flush = () => {
+      const latest = latestStateRef.current;
+      if (
+        stateFingerprint(latest.accounts, latest.alerts) !==
+        lastPersistedFingerprintRef.current
+      ) {
+        if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+        void runSaveRef.current();
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flush();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', flush);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', flush);
+    };
+  }, [stateReady]);
+
+  // Poll the server state version so bot-made changes show up in the UI.
+  // Visibility-gated: no polling in a hidden tab, immediate catch-up on
+  // return so bot changes are never staler than the always-on loop made
+  // them.
+  useEffect(() => {
+    if (!stateReady) return;
+    const stop = startVisibilityGatedPoll(async () => {
       try {
         const res = await fetch('/api/state/version');
         if (!res.ok) return;
         const data = await res.json();
         const version = typeof data.version === 'string' ? data.version : null;
         if (version && lastServerVersionRef.current !== version) {
+          // Never pull over unsaved local changes (that silently discarded
+          // them). Flush the local save first: if the server moved on, the
+          // PUT 409s and the existing merge keeps both sides; the pull
+          // then happens on a later poll once local state is clean. If
+          // the save keeps failing, the pull keeps deferring — local
+          // changes are preserved instead of clobbered.
+          const latest = latestStateRef.current;
+          const localDirty =
+            stateFingerprint(latest.accounts, latest.alerts) !==
+            lastPersistedFingerprintRef.current;
+          if (saveInFlightRef.current || localDirty) {
+            if (localDirty && !saveInFlightRef.current) {
+              if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+              void runSaveRef.current();
+            }
+            return;
+          }
           // Refresh: pull the latest state from the server
           const stateRes = await fetch('/api/state');
           if (stateRes.ok) {
             const state = await stateRes.json();
+            let pulledAccounts: RailwayAccount[] | null = null;
+            let pulledAlerts: AlertNotification[] | null = null;
             if (Array.isArray(state.accounts)) {
               // Filter out recently deleted projects from server state
               const filteredAccounts = state.accounts.map((acc: any) => ({
                 ...acc,
                 projects: (acc.projects || []).filter((p: any) => !recentlyDeletedProjectsRef.current.has(p.id))
               }));
-              setAccounts(filteredAccounts as RailwayAccount[]);
+              const extracted = extractHistoryMetrics(filteredAccounts as RailwayAccount[]);
+              pulledAccounts = extracted.accounts;
+              if (Object.keys(extracted.history).length > 0) {
+                setServiceHistoryMetrics((prev) => ({ ...extracted.history, ...prev }));
+              }
+              setAccounts(pulledAccounts);
             }
-            if (Array.isArray(state.alerts)) setAlerts(state.alerts as AlertNotification[]);
+            if (Array.isArray(state.alerts)) {
+              pulledAlerts = state.alerts as AlertNotification[];
+              setAlerts(pulledAlerts);
+            }
+            // This state came FROM the server: mark it persisted so the save
+            // effect doesn't echo it straight back as a full-state PUT. (If
+            // the recently-deleted filter removed a project the server still
+            // has, the fingerprint covers the filtered view and the next
+            // real change's PUT carries the deletion, as before.)
+            if (pulledAccounts && pulledAlerts) {
+              lastPersistedFingerprintRef.current = stateFingerprint(pulledAccounts, pulledAlerts);
+            }
             lastServerVersionRef.current = typeof state.updatedAt === 'string' ? state.updatedAt : null;
           }
         }
@@ -609,7 +916,7 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         // transient — silent
       }
     }, 20_000);
-    return () => clearInterval(iv);
+    return stop;
   }, [stateReady]);
 
   useEffect(() => {
@@ -654,9 +961,9 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
   }, []);
 
-  const toggleTheme = () => {
+  const toggleTheme = useCallback(() => {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
-  };
+  }, []);
 
   // Active Account Computation
   const activeAccount = useMemo(() => {
@@ -802,8 +1109,14 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const extractedWorkspaceId = validation.extractedInfo?.workspaceId || '';
 
     // Projects come only from Railway; the hub never fabricates local projects.
+    // Validate's payload is the sync result — no second fan-out. envVars is
+    // always empty from sync now (lazy per service); enforce it locally too.
     const parsedProjects: RailwayProject[] = (validation.extractedInfo?.projects || []).map(
-      (p: any) => ({ ...p, accountId })
+      (p: any) => ({
+        ...p,
+        accountId,
+        services: (p.services || []).map((srv: any) => ({ ...srv, envVars: {} })),
+      })
     );
 
     const newAccount: RailwayAccount = {
@@ -903,15 +1216,23 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // Immediate save to server (bypass debounce to prevent race condition)
     (async () => {
       try {
-        await fetch('/api/state', {
+        const res = await fetch('/api/state', {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            accounts: updatedAccounts,
+            accounts: stripForPersist(updatedAccounts),
             alerts,
             baseUpdatedAt: lastServerVersionRef.current
           }),
         });
+        if (res.ok) {
+          const saved = await res.json().catch(() => null);
+          if (typeof saved?.updatedAt === 'string') {
+            lastServerVersionRef.current = saved.updatedAt;
+          }
+          lastPersistedFingerprintRef.current = stateFingerprint(updatedAccounts, alerts);
+        }
+        // On 409/failure the debounced dirty-flag save retries with merge.
       } catch (e) {
         console.error('Failed to immediately save project deletion', e);
       }
@@ -938,187 +1259,308 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // an effect-based assignment would land one render too late.
   const accountsRefForSync = useRef<RailwayAccount[]>(accounts);
   accountsRefForSync.current = accounts;
-  // Which sync scopes are running, so a fast single-account refresh is not
-  // blocked by an unrelated full sweep (and vice versa).
-  const syncInFlightRef = useRef(new Set<string>());
 
-  const syncAccountProjects = useCallback(async (targetAccId?: string) => {
-    // A refresh already running is not superseded: a second pass would double
-    // the Railway load these calls are already rate-limited by.
-    const scope = targetAccId && targetAccId !== 'all' ? targetAccId : 'all';
-    if (syncInFlightRef.current.has(scope)) return;
+  // Phase 3 sync engine. Every sync of an account — staggered scheduler,
+  // single-account loop, manual refresh, post-action sync — funnels
+  // through one per-account gate (no duplicate concurrent POSTs for the
+  // same account, last-started-wins apply) and one shared pool (total
+  // client sync concurrency stays ≤5 however the calls overlap).
+  const syncGateRef = useRef(new SyncGate());
+  const syncPoolRef = useRef(new BoundedPool(5));
+  /** Spinner shows for manual/single-view syncs only. Background
+   *  staggered syncs are near-continuous in the 'all' view; spinning (and
+   *  disabling the refresh button) for them would be a UX regression. */
+  const spinnerSyncCountRef = useRef(0);
 
-    const allAccounts = accountsRefForSync.current;
-    const listToSync = targetAccId && targetAccId !== 'all'
-      ? allAccounts.filter((a) => a.id === targetAccId)
-      : allAccounts;
+  /** Merge one account's sync response into its current local state.
+   *  Runs at apply time against the freshest account object, so local
+   *  edits made during the sync are not clobbered. */
+  const applySyncResult = useCallback((account: RailwayAccount, res: any): RailwayAccount => {
+      const fetchedProjects = res.projects;
+      const fetchedIds = new Set(fetchedProjects.map((fp: any) => fp.id));
 
-    if (listToSync.length === 0) return;
+      const existingProjs = account.projects || [];
+      const projMap = new Map<string, RailwayProject>();
 
-    syncInFlightRef.current.add(scope);
-    setIsSyncingProjects(true);
+      // Set fetched projects (ignore recently deleted ones)
+      fetchedProjects.forEach((fp: any) => {
+        // Skip projects that were just deleted by user
+        if (recentlyDeletedProjectsRef.current.has(fp.id)) return;
 
-    /** One account's sync. Accounts run CONCURRENTLY (see runWithConcurrency)
-     *  — Railway takes seconds per call, so doing 32 accounts back-to-back is
-     *  what made a freshly created service take minutes to show up. */
-    const syncOne = async (acc: RailwayAccount) => {
-      if (!acc.token) return;
-      try {
-        const res = await syncRailwayProjects(acc.token);
+        const formattedServices: RailwayService[] = (fp.services || []).map((s: any) => ({
+          ...s,
+          projectId: fp.id,
+          accountId: account.id,
+          historyMetrics: s.historyMetrics || [],
+          // Sync never carries variable values any more (lazy per service).
+          envVars: {},
+        }));
 
-        // If Railway was unreachable, keep the existing projects untouched instead
-        // of treating the empty result as "everything was deleted".
-        if (!res.projects) {
-          // Surface it: a silent skip is indistinguishable from "nothing
-          // changed", which is exactly why the view looked frozen until the
-          // refresh button was pressed.
-          addLog({
-            level: 'warn',
-            serviceName: 'SyncManager',
-            message: `[SYNC_SKIPPED] همگامسازی ${acc.name} انجام نشد؛ داده قبلی حفظ شد. (${res.error || res.httpStatus || 'بدون پاسخ'})`,
-          });
-          return;
-        }
+        projMap.set(fp.id, {
+          id: fp.id,
+          accountId: account.id,
+          name: fp.name,
+          description: fp.description || 'پروژه استخراج شده از اکانت ریلوی',
+          environment: 'production',
+          defaultEnvironmentId: fp.defaultEnvironmentId,
+          isExternal: true,
+          isDeletedOnRailway: !!fp.isDeletedOnRailway,
+          createdAt: fp.createdAt || new Date().toISOString(),
+          updatedAt: fp.updatedAt || new Date().toISOString(),
+          services: formattedServices,
+          volumes: fp.volumes || [],
+        });
+      });
 
-        {
-            const fetchedProjects = res.projects;
-          const fetchedIds = new Set(fetchedProjects.map((fp: any) => fp.id));
-
-          setAccounts((prev) =>
-            prev.map((account) => {
-              if (account.id !== acc.id) return account;
-
-              const existingProjs = account.projects || [];
-              const projMap = new Map<string, RailwayProject>();
-
-              // Set fetched projects (ignore recently deleted ones)
-              fetchedProjects.forEach((fp: any) => {
-                // Skip projects that were just deleted by user
-                if (recentlyDeletedProjectsRef.current.has(fp.id)) return;
-
-                const formattedServices: RailwayService[] = (fp.services || []).map((s: any) => ({
-                  ...s,
-                  projectId: fp.id,
-                  accountId: account.id,
-                  historyMetrics: s.historyMetrics || [],
-                }));
-
-                projMap.set(fp.id, {
-                  id: fp.id,
-                  accountId: account.id,
-                  name: fp.name,
-                  description: fp.description || 'پروژه استخراج شده از اکانت ریلوی',
-                  environment: 'production',
-                  defaultEnvironmentId: fp.defaultEnvironmentId,
-                  isExternal: true,
-                  isDeletedOnRailway: !!fp.isDeletedOnRailway,
-                  createdAt: fp.createdAt || new Date().toISOString(),
-                  updatedAt: fp.updatedAt || new Date().toISOString(),
-                  services: formattedServices,
-                  volumes: fp.volumes || [],
-                });
-              });
-
-              // Check existing projects: if any external project is missing from fetched, mark as deleted on railway.
-              // Legacy hub-local projects (no isExternal) are dropped — the hub no longer owns projects.
-              // Skip recently deleted projects - they should stay deleted regardless of Railway state.
-              existingProjs.forEach((ep) => {
-                if (recentlyDeletedProjectsRef.current.has(ep.id)) return;
-                if (!fetchedIds.has(ep.id)) {
-                  if (ep.isExternal) {
-                    projMap.set(ep.id, {
-                      ...ep,
-                      isDeletedOnRailway: true,
-                      // A deleted project has no disks left on Railway.
-                      volumes: [],
-                    });
-                  }
-                } else {
-                  const existingP = projMap.get(ep.id)!;
-                  const localById = new Map((ep.services || []).map((ls) => [ls.id, ls]));
-                  // Preserve user-chosen local icons when Railway returns none
-                  // (sync would otherwise wipe CDN icon URLs).
-                  const servicesWithIcons = existingP.services.map((fs) => {
-                    const local = localById.get(fs.id);
-                    const railwayIcon = (fs.icon || '').trim();
-                    const localIcon = (local?.icon || '').trim();
-                    const railwayIsGeneric = !railwayIcon || railwayIcon === '⚡';
-                    if (railwayIsGeneric && localIcon && localIcon !== '⚡') {
-                      return { ...fs, icon: localIcon };
-                    }
-                    return fs;
-                  });
-                  const mergedServices = [...servicesWithIcons];
-                  (ep.services || []).forEach((localS) => {
-                    if (!mergedServices.some((s) => s.id === localS.id)) {
-                      mergedServices.push(localS);
-                    }
-                  });
-                  projMap.set(ep.id, { ...existingP, services: mergedServices });
-                }
-              });
-
-              return {
-                ...account,
-                projects: Array.from(projMap.values()),
-                lastChecked: new Date().toISOString(),
-                projectLimit: res.projectLimit ?? account.projectLimit ?? null,
-                serviceLimitPerProject: res.serviceLimitPerProject ?? account.serviceLimitPerProject ?? null,
-                isTrialing: res.isTrialing ?? account.isTrialing ?? false,
-                trialDaysRemaining: res.trialDaysRemaining ?? account.trialDaysRemaining ?? null,
-                creditExpiresInDays: res.creditExpiresInDays ?? account.creditExpiresInDays ?? null,
-                billingPeriodEnd: res.billingPeriodEnd ?? account.billingPeriodEnd ?? null,
-                preferredRegion: res.preferredRegion ?? account.preferredRegion ?? null,
-                // Real credit figures straight from Railway — no simulated burn.
-                creditLimit: res.creditLimit ?? account.creditLimit,
-                creditUsed: res.creditUsed ?? account.creditUsed,
-                creditRemaining: res.creditRemaining ?? account.creditRemaining,
-                // Derive an honest hourly burn rate from the real credit delta since last sync.
-                hourlyBurnRate: (() => {
-                  if (typeof res.creditUsed !== 'number') return account.hourlyBurnRate;
-                  const elapsedMs = Date.now() - new Date(account.lastChecked || 0).getTime();
-                  const delta = res.creditUsed - (account.creditUsed || 0);
-                  // Sync runs every 30s, so 20s is the smallest useful window.
-                  if (elapsedMs < 20_000) return account.hourlyBurnRate;
-                  if (delta <= 0) return 0;
-                  return Number((delta / (elapsedMs / 3_600_000)).toFixed(4));
-                })(),
-              };
-            })
-          );
-        }
-      } catch (e) {
-        console.error('Failed syncing projects for account', acc.id, e);
+      // Check existing projects: if any external project is missing from fetched, mark as deleted on railway.
+      // Legacy hub-local projects (no isExternal) are dropped — the hub no longer owns projects.
+      // Skip recently deleted projects - they should stay deleted regardless of Railway state.
+      existingProjs.forEach((ep) => {
+        if (recentlyDeletedProjectsRef.current.has(ep.id)) return;
+        if (!fetchedIds.has(ep.id)) {
+          if (ep.isExternal) {
+      projMap.set(ep.id, {
+        ...ep,
+        isDeletedOnRailway: true,
+        // A deleted project has no disks left on Railway.
+        volumes: [],
+      });
+          }
+        } else {
+          const existingP = projMap.get(ep.id)!;
+          const localById = new Map((ep.services || []).map((ls) => [ls.id, ls]));
+          // Preserve user-chosen local icons when Railway returns none
+          // (sync would otherwise wipe CDN icon URLs).
+          const servicesWithIcons = existingP.services.map((fs) => {
+      const local = localById.get(fs.id);
+      let merged = fs;
+      const railwayIcon = (fs.icon || '').trim();
+      const localIcon = (local?.icon || '').trim();
+      const railwayIsGeneric = !railwayIcon || railwayIcon === '⚡';
+      if (railwayIsGeneric && localIcon && localIcon !== '⚡') {
+        merged = { ...merged, icon: localIcon };
       }
-    };
+      // Transient section failures: the server already keeps previous
+      // domains/statuses from persisted state and flags the row stale;
+      // fall back to the local copy too (it may be newer than persisted).
+      if (fs.domainsStale && local?.domains?.length) {
+        merged = { ...merged, domains: local.domains, port: local.port || merged.port };
+      }
+      if (fs.deploymentsStale && local) {
+        merged = {
+          ...merged,
+          status: local.status,
+          latestDeploymentId: local.latestDeploymentId,
+          deploymentStatus: local.deploymentStatus,
+          deploymentStatusAt: local.deploymentStatusAt,
+          deploymentStopped: local.deploymentStopped,
+          uptime: local.uptime,
+        };
+      }
+      return merged;
+          });
+          const mergedServices = [...servicesWithIcons];
+          (ep.services || []).forEach((localS) => {
+      if (!mergedServices.some((s) => s.id === localS.id)) {
+        mergedServices.push({ ...localS, envVars: {} });
+      }
+          });
+          projMap.set(ep.id, { ...existingP, services: mergedServices });
+        }
+      });
 
-    // 5 in flight: far fewer round trips overall without hammering Railway.
-    try {
-      await runWithConcurrency(listToSync, 5, syncOne);
-    } finally {
-      // Must run even if a sync throws, or one failure would leave the guard
-      // set and every later refresh (manual or automatic) would be a no-op.
-      syncInFlightRef.current.delete(scope);
-      if (syncInFlightRef.current.size === 0) setIsSyncingProjects(false);
+      return {
+        ...account,
+        projects: Array.from(projMap.values()),
+        lastChecked: new Date().toISOString(),
+        projectLimit: res.projectLimit ?? account.projectLimit ?? null,
+        serviceLimitPerProject: res.serviceLimitPerProject ?? account.serviceLimitPerProject ?? null,
+        isTrialing: res.isTrialing ?? account.isTrialing ?? false,
+        trialDaysRemaining: res.trialDaysRemaining ?? account.trialDaysRemaining ?? null,
+        creditExpiresInDays: res.creditExpiresInDays ?? account.creditExpiresInDays ?? null,
+        billingPeriodEnd: res.billingPeriodEnd ?? account.billingPeriodEnd ?? null,
+        preferredRegion: res.preferredRegion ?? account.preferredRegion ?? null,
+        // Real credit figures straight from Railway — no simulated burn.
+        creditLimit: res.creditLimit ?? account.creditLimit,
+        creditUsed: res.creditUsed ?? account.creditUsed,
+        creditRemaining: res.creditRemaining ?? account.creditRemaining,
+        // Derive an honest hourly burn rate from the real credit delta since last sync.
+        hourlyBurnRate: (() => {
+          if (typeof res.creditUsed !== 'number') return account.hourlyBurnRate;
+          const elapsedMs = Date.now() - new Date(account.lastChecked || 0).getTime();
+          const delta = res.creditUsed - (account.creditUsed || 0);
+          // Sync runs every 30s, so 20s is the smallest useful window.
+          if (elapsedMs < 20_000) return account.hourlyBurnRate;
+          if (delta <= 0) return 0;
+          return Number((delta / (elapsedMs / 3_600_000)).toFixed(4));
+        })(),
+      };
+  }, []);
+
+  /** Sync one account through the gate + shared pool. Applies the result
+   *  per account as it lands (change detection keeps unchanged accounts
+   *  referentially identical, so no re-render and no PUT for them; the
+   *  save max-wait bounds PUTs under continuous staggered change). */
+  const syncOneAccount = useCallback(
+    (
+      accountId: string,
+      opts: { trailing?: boolean; spinner?: boolean } = {}
+    ): Promise<void> => {
+      const gate = syncGateRef.current;
+      const promise = gate.run(
+        accountId,
+        async (seq) => {
+          await syncPoolRef.current.run(async () => {
+            const acc = accountsRefForSync.current.find((a) => a.id === accountId);
+            if (!acc?.token) return;
+            try {
+              const res = await syncRailwayProjects(acc.token);
+              // If Railway was unreachable, keep the existing projects
+              // untouched instead of treating the empty result as
+              // "everything was deleted". Surface it: a silent skip is
+              // indistinguishable from "nothing changed".
+              if (!res.projects) {
+                addLog({
+                  level: 'warn',
+                  serviceName: 'SyncManager',
+                  message: `[SYNC_SKIPPED] همگامسازی ${acc.name} انجام نشد؛ داده قبلی حفظ شد. (${res.error || res.httpStatus || 'بدون پاسخ'})`,
+                });
+                return;
+              }
+              // Last-started-wins: never let an older sync overwrite a
+              // fresher applied result.
+              if (!gate.shouldApply(accountId, seq)) return;
+              gate.markApplied(accountId, seq);
+              syncOriginChangeRef.current = true;
+              setAccounts((prev) => {
+                let anyChanged = false;
+                const next = prev.map((account) => {
+                  if (account.id !== accountId) return account;
+                  const candidate = applySyncResult(account, res);
+                  // Per-account change detection: if nothing but
+                  // lastChecked (or historyMetrics) would change, keep
+                  // the existing object — no re-render for this account
+                  // and no state PUT.
+                  if (accountFingerprint(candidate) === accountFingerprint(account)) {
+                    return account;
+                  }
+                  anyChanged = true;
+                  return candidate;
+                });
+                return anyChanged ? next : prev;
+              });
+            } catch (e) {
+              console.error('Failed syncing projects for account', accountId, e);
+            }
+          });
+        },
+        { trailing: opts.trailing }
+      );
+      if (opts.spinner) {
+        spinnerSyncCountRef.current += 1;
+        setIsSyncingProjects(true);
+        void promise.finally(() => {
+          spinnerSyncCountRef.current -= 1;
+          if (spinnerSyncCountRef.current <= 0) {
+            spinnerSyncCountRef.current = 0;
+            setIsSyncingProjects(false);
+          }
+        });
+      }
+      return promise;
+    },
+    [addLog, applySyncResult]
+  );
+  const syncOneAccountRef = useRef(syncOneAccount);
+  syncOneAccountRef.current = syncOneAccount;
+
+  /** Staggered scheduler for automatic 'all' syncing: starts spread
+   *  across the 20s window instead of bursting. Created lazily so its
+   *  run callback always reaches the latest syncOneAccount via ref. */
+  const staggerRef = useRef<StaggerScheduler | null>(null);
+  const getStagger = useCallback((): StaggerScheduler => {
+    if (!staggerRef.current) {
+      staggerRef.current = new StaggerScheduler({
+        windowMs: 20_000,
+        concurrency: 5,
+        run: (accountId) => syncOneAccountRef.current(accountId),
+      });
     }
-  }, [addLog]);
+    return staggerRef.current;
+  }, []);
 
-  // Initial Sync Effect once server state has loaded. Depends on the account
-// list too: `stateReady` and the loaded accounts land in the same render
-// batch, but the sync reads them from a ref that only updates on the render
-// after — keying on the list as well makes the first sync actually run.
-  const initialSyncDoneRef = useRef(false);
+  // Manual sync (refresh buttons, post-action syncs): immediate, as
+  // before — a full sweep for 'all', one account otherwise. Accounts
+  // already syncing via the scheduler are shared, not duplicated, unless
+  // trailing was requested (post-action).
+  const syncAccountProjects = useCallback(
+    async (targetAccId?: string, opts: { trailing?: boolean } = {}) => {
+      const allAccounts = accountsRefForSync.current;
+      const listToSync =
+        targetAccId && targetAccId !== 'all'
+          ? allAccounts.filter((a) => a.id === targetAccId)
+          : allAccounts;
+      if (listToSync.length === 0) return;
+      if (!targetAccId || targetAccId === 'all') {
+        // Re-phase the scheduler around this sweep so the next automatic
+        // cycle spreads instead of re-bursting at sweep+20s.
+        getStagger().noteExternalStarts(listToSync.map((a) => a.id));
+      }
+      await runWithConcurrency(listToSync, 5, (acc) =>
+        syncOneAccount(acc.id, { trailing: opts.trailing, spinner: true })
+      );
+    },
+    [syncOneAccount, getStagger]
+  );
+
+  // Reconcile the scheduler with the account list once state is loaded.
+  // The initial population spreads across the first 20s window (replacing
+  // the old immediate burst sweep on load; persisted data shows meanwhile
+  // and each account refreshes within the window). Accounts added later
+  // sync immediately; removed accounts are dropped from scheduler+gate.
+  const schedulerIdsRef = useRef<string>('');
   useEffect(() => {
-    if (!stateReady || accounts.length === 0 || initialSyncDoneRef.current) return;
-    initialSyncDoneRef.current = true;
-    syncAccountProjects('all');
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stateReady, accounts.length]);
+    if (!stateReady) return;
+    const ids = accounts.map((a) => a.id);
+    const key = ids.join('\n');
+    if (key === schedulerIdsRef.current) return;
+    const prevIds = schedulerIdsRef.current ? schedulerIdsRef.current.split('\n') : [];
+    schedulerIdsRef.current = key;
+    const idSet = new Set(ids);
+    for (const id of prevIds) {
+      if (!idSet.has(id)) syncGateRef.current.forget(id);
+    }
+    const scheduler = getStagger();
+    if (document.visibilityState !== 'visible') scheduler.pause();
+    scheduler.setAccounts(ids);
+  }, [stateReady, accounts, getStagger]);
+
+  // Continuous staggered syncing only in the 'all' view. Single-account
+  // view keeps its 20s single sync (below) plus the 5-minute staggered
+  // sweep for the rest.
+  useEffect(() => {
+    if (!stateReady) return;
+    getStagger().setContinuous(activeAccountId === 'all');
+  }, [stateReady, activeAccountId, getStagger]);
+
+  // Pause staggered starts while the tab is hidden; on return, overdue
+  // accounts re-spread from now (first one immediately).
+  useEffect(() => {
+    if (!stateReady) return;
+    const scheduler = getStagger();
+    if (document.visibilityState !== 'visible') scheduler.pause();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') scheduler.resume();
+      else scheduler.pause();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [stateReady, getStagger]);
 
   // Refresh Account Balances & Check Budget Guard Triggers
   // Credit figures come from Railway via syncAccountProjects; nothing is simulated locally.
   const refreshAccountBalances = useCallback(() => {
-    syncAccountProjects('all');
+    void syncAccountProjects('all');
   }, [syncAccountProjects]);
 
   // Deploy Service Wizard
@@ -1173,7 +1615,7 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                     ...(serviceData.domains && serviceData.domains.length > 0
                       ? { domains: serviceData.domains }
                       : {}),
-                    envVars: serviceData.envVars || s.envVars,
+                    envVars: {},
                     port: serviceData.port || s.port,
                     imageOrRepo: serviceData.imageOrRepo || s.imageOrRepo,
                   }
@@ -1216,7 +1658,7 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       port: serviceData.port || 80,
       healthEndpoint: '/health',
       domains: serviceData.domains && serviceData.domains.length > 0 ? serviceData.domains : defaultDomains,
-      envVars: serviceData.envVars || {},
+      envVars: {},
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
       historyMetrics: [],
@@ -1377,7 +1819,7 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (!ok) {
           const message = apiError || 'درخواست به ریلوی ارسال نشد.';
           addLog({ level: 'error', serviceName: srv.name, message: `[${action.toUpperCase()}] ${message}` });
-          await syncAccountProjects(acc.id);
+          await syncAccountProjects(acc.id, { trailing: true });
           return { success: false, error: message };
         }
 
@@ -1386,7 +1828,7 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           serviceName: srv.name,
           message: typeof successLog === 'function' ? successLog(res) : successLog,
         });
-        await syncAccountProjects(acc.id);
+        await syncAccountProjects(acc.id, { trailing: true });
         return { success: true };
       } catch (err: any) {
         const message = err?.message || 'خطای غیرمنتظره هنگام اجرای عملیات.';
@@ -1498,7 +1940,7 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }))
         );
         addLog({ level: 'warn', serviceName: srv.name, message: '[DELETE] سرویس روی ریلوی حذف شد.' });
-        await syncAccountProjects(acc.id);
+        await syncAccountProjects(acc.id, { trailing: true });
         return { success: true };
       } catch (err: any) {
         const message = err?.message || 'خطای غیرمنتظره هنگام حذف سرویس.';
@@ -1517,12 +1959,17 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setLogs([]);
   }, []);
 
-  // Background ticker for live log generator and metrics pulse
+  // Background ticker for live log generator and metrics pulse.
+  // Visibility-gated (it used to generate logs in a hidden tab) with an
+  // immediate catch-up line on return. Reads services via ref so sync
+  // churn does not tear down and recreate the interval every few seconds.
+  const allServicesRef = useRef(allServices);
+  allServicesRef.current = allServices;
   useEffect(() => {
     if (!isStreamingLogs) return;
 
-    const interval = setInterval(() => {
-      const activeServices = allServices.filter((s) => s.status === 'healthy');
+    const stop = startVisibilityGatedPoll(() => {
+      const activeServices = allServicesRef.current.filter((s) => s.status === 'healthy');
       if (activeServices.length === 0) return;
 
       const randomService = activeServices[Math.floor(Math.random() * activeServices.length)];
@@ -1542,8 +1989,8 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
     }, 4000);
 
-    return () => clearInterval(interval);
-  }, [isStreamingLogs, allServices, addLog]);
+    return stop;
+  }, [isStreamingLogs, addLog]);
 
   // Real Railway telemetry: poll CPU/memory/network for healthy services
   // every 30s and store genuine values + history (replaces the old fake
@@ -1666,32 +2113,76 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             const lastMemLimit = lastVal(memLimitVals);
             const cpuPct = lastCpu === null ? null : toPct(lastCpu, lastCpuLimit);
 
-            setAccounts((prev) =>
-              prev.map((acc) => {
+            // History goes to non-persisted state: writing it into accounts
+            // forced a full-state PUT on every 60s metrics tick.
+            if (history.length > 0) {
+              setServiceHistoryMetrics((prev) => {
+                const existing = prev[t.srvId];
+                const lastNew = history[history.length - 1];
+                const lastOld = existing?.[existing.length - 1];
+                if (
+                  existing &&
+                  existing.length === history.length &&
+                  lastOld?.time === lastNew.time &&
+                  lastOld?.cpu === lastNew.cpu &&
+                  lastOld?.memory === lastNew.memory
+                ) {
+                  return prev;
+                }
+                const next = { ...prev, [t.srvId]: history };
+                // Bound the map: drop oldest-inserted entries past 300
+                // services (deleted services would otherwise linger forever).
+                const keys = Object.keys(next);
+                if (keys.length > 300) {
+                  for (const key of keys.slice(0, keys.length - 300)) delete next[key];
+                }
+                return next;
+              });
+            }
+
+            // Instantaneous cpu/memory stay on the service (cards show them
+            // after reload), but only touch accounts when they actually
+            // changed — an unchanged tick must not re-render or PUT.
+            const nextCpu = cpuPct;
+            const nextMem = lastMem !== null ? Math.round(lastMem * 1024) : null;
+            const nextMemLimit =
+              lastMemLimit !== null && lastMemLimit > 0
+                ? Math.round(lastMemLimit * 1024)
+                : null;
+            syncOriginChangeRef.current = true;
+            setAccounts((prev) => {
+              let anyChanged = false;
+              const next = prev.map((acc) => {
                 if (acc.id !== t.acc.id) return acc;
-                return {
-                  ...acc,
-                  projects: acc.projects.map((p) => {
-                    if (p.id !== t.projectId) return p;
-                    return {
-                      ...p,
-                      services: p.services.map((s) => {
-                        if (s.id !== t.srvId) return s;
-                        return {
-                          ...s,
-                          cpuUsage: cpuPct ?? s.cpuUsage,
-                          ...(lastMem !== null ? { memoryUsage: Math.round(lastMem * 1024) } : {}),
-                          ...(lastMemLimit !== null && lastMemLimit > 0
-                            ? { memoryLimit: Math.round(lastMemLimit * 1024) }
-                            : {}),
-                          ...(history.length > 0 ? { historyMetrics: history } : {}),
-                        };
-                      }),
-                    };
-                  }),
-                };
-              })
-            );
+                let accChanged = false;
+                const projects = acc.projects.map((p) => {
+                  if (p.id !== t.projectId) return p;
+                  let projChanged = false;
+                  const services = p.services.map((srv) => {
+                    if (srv.id !== t.srvId) return srv;
+                    const cpuUsage = nextCpu ?? srv.cpuUsage;
+                    const memoryUsage = nextMem ?? srv.memoryUsage;
+                    const memoryLimit = nextMemLimit ?? srv.memoryLimit;
+                    if (
+                      cpuUsage === srv.cpuUsage &&
+                      memoryUsage === srv.memoryUsage &&
+                      memoryLimit === srv.memoryLimit
+                    ) {
+                      return srv;
+                    }
+                    projChanged = true;
+                    return { ...srv, cpuUsage, memoryUsage, memoryLimit };
+                  });
+                  if (!projChanged) return p;
+                  accChanged = true;
+                  return { ...p, services };
+                });
+                if (!accChanged) return acc;
+                anyChanged = true;
+                return { ...acc, projects };
+              });
+              return anyChanged ? next : prev;
+            });
           } catch {
             // A failed metrics pull for one service must not break the poll.
           }
@@ -1701,11 +2192,13 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     pollRealMetrics();
     // 60s: metrics charts do not need 30s granularity, and halving this was
-    // the single biggest reduction in Railway calls.
-    const timer = setInterval(() => {
-      if (document.visibilityState === 'visible') pollRealMetrics();
-    }, 60_000);
-    return () => clearInterval(timer);
+    // the single biggest reduction in Railway calls. Visibility-gated
+    // with catch-up when a full interval was missed while hidden (before,
+    // returning to the tab waited out the rest of the interval).
+    const stop = startVisibilityGatedPoll(pollRealMetrics, 60_000, {
+      catchUp: 'ifMissed',
+    });
+    return stop;
   }, [stateReady]);
 
   // Live deployment status for cards: while a service's build is actually
@@ -1868,120 +2361,215 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
     pollLiveDeployments();
-    const timer = window.setInterval(pollLiveDeployments, 5000);
+    // Visibility-gated: no deployment polling in a hidden tab, immediate
+    // catch-up on return so a build that finished while away shows its
+    // final state at once. The helper also skips overlapping ticks.
+    const stop = startVisibilityGatedPoll(pollLiveDeployments, 5000);
     return () => {
       cancelled = true;
-      clearInterval(timer);
+      stop();
     };
   }, [stateReady, setServiceDeployState]);
 
-  // Periodic full refresh (every 30 seconds): accounts, credits and every
-// service's deployment status.
-  //
-  // Depend on nothing that changes often. `refreshAccountBalances` is stable
-  // now, but an interval keyed on state that these very syncs update would be
-  // torn down and recreated before it ever reached its 30s — the reason the
-  // dashboard used to sit on stale data until the refresh button was pressed.
-  const refreshRef = useRef(refreshAccountBalances);
-  useEffect(() => {
-    refreshRef.current = refreshAccountBalances;
-  }, [refreshAccountBalances]);
-
+  // Periodic refresh of the account on screen (every 20s — cadence
+  // unchanged). In the 'all' view the staggered scheduler owns automatic
+  // syncing (each account every ~20s, starts spread across the window);
+  // in single-account view this loop syncs just that account, with an
+  // immediate catch-up on tab return as before. The scheduler's own
+  // pause/resume handles catch-up in the 'all' view.
   useEffect(() => {
     if (!stateReady) return;
-
-    // What the user is actually looking at is the active account, so refresh
-    // THAT frequently. Syncing all 25 accounts every 30s is what tripped
-    // Railway's rate limit (502/500), and a rate-limited sync is skipped —
-    // which is exactly why the view stayed stale until refresh was pressed.
-    const tick = () => {
-      if (document.visibilityState !== 'visible') return;
-      void syncAccountProjects(activeIdRef.current === 'all' ? 'all' : activeIdRef.current);
-    };
-
-    const interval = window.setInterval(tick, 20_000);
-
-    // Coming back to the tab should show current data immediately instead of
-    // waiting for the next tick.
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') tick();
-    };
-    document.addEventListener('visibilitychange', onVisible);
-
-    return () => {
-      clearInterval(interval);
-      document.removeEventListener('visibilitychange', onVisible);
-    };
-  }, [stateReady, syncAccountProjects]);
-
-  // Full sweep across every account, much less often: balances and projects
-  // of accounts the user is not looking at do not need 30-second freshness.
-  useEffect(() => {
-    if (!stateReady) return;
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') void refreshRef.current();
-    }, 5 * 60_000);
-    return () => clearInterval(timer);
+    const stop = startVisibilityGatedPoll(
+      () => {
+        const activeId = activeIdRef.current;
+        if (activeId === 'all') return;
+        return syncOneAccountRef.current(activeId, { spinner: true });
+      },
+      20_000
+    );
+    return stop;
   }, [stateReady]);
 
-  const value = {
-    accounts,
-    activeAccountId,
-    activeAccount,
-    alerts,
-    logs,
-    isStreamingLogs,
-    isSyncingProjects,
-    activeTab,
-    theme,
-    deployJob,
-    setDeployJob,
-    serviceDeployStates,
-    setServiceDeployState,
-    registerBackHandler,
-    goBack,
-    showExitToast,
-    setActiveAccountId,
-    setActiveTab,
-    toggleTheme,
-    syncAccountProjects,
-    addAccount,
-    updateAccount,
-    deleteAccount,
-    deleteProject,
-    refreshAccountBalances,
-    deployService,
-    restartService,
-    redeployService,
-    updateSourceService,
-    stopService,
-    startService,
-    deleteService,
-    sendCustomAlert,
-    clearAlerts,
-    setIsStreamingLogs,
-    addLog,
-    clearLogs,
-    deletedVolumeIds,
-    markVolumeDeleted,
-    allServices,
-    totalCreditsLimit,
-    totalCreditsUsed,
-    totalCreditsRemaining,
-    healthyServicesCount,
-    crashedServicesCount,
-    stoppedServicesCount,
-  };
+  // Full sweep across every account, much less often: balances and
+  // projects of accounts the user is not looking at do not need
+  // 20-second freshness. In single-account view this is one staggered
+  // pass (starts spread across 20s, the on-screen account skipped as
+  // already fresh); in the 'all' view the continuous scheduler already
+  // covers every account every 20s, so the sweep is redundant there.
+  // Catch-up on tab return only when a sweep was actually missed —
+  // an unconditional one would full-sweep on every tab flap.
+  useEffect(() => {
+    if (!stateReady) return;
+    const stop = startVisibilityGatedPoll(
+      () => {
+        if (activeIdRef.current === 'all') return;
+        getStagger().sweepOnce();
+      },
+      5 * 60_000,
+      { catchUp: 'ifMissed' }
+    );
+    return stop;
+  }, [stateReady, getStagger]);
 
-  return <HubContext.Provider value={value}>{children}</HubContext.Provider>;
+  const hasLowCreditAccount = useMemo(
+    () => accounts.some((a) => a.creditRemaining < 0.2 && a.creditRemaining > 0),
+    [accounts]
+  );
+
+  const dataValue = useMemo<HubDataContextType>(
+    () => ({
+      accounts,
+      activeAccount,
+      alerts,
+      isSyncingProjects,
+      deployJob,
+      setDeployJob,
+      serviceDeployStates,
+      setServiceDeployState,
+      serviceHistoryMetrics,
+      syncAccountProjects,
+      addAccount,
+      updateAccount,
+      deleteAccount,
+      deleteProject,
+      refreshAccountBalances,
+      deployService,
+      restartService,
+      redeployService,
+      updateSourceService,
+      stopService,
+      startService,
+      deleteService,
+      sendCustomAlert,
+      clearAlerts,
+      addLog,
+      deletedVolumeIds,
+      markVolumeDeleted,
+      allServices,
+      totalCreditsLimit,
+      totalCreditsUsed,
+      totalCreditsRemaining,
+      healthyServicesCount,
+      crashedServicesCount,
+      stoppedServicesCount,
+    }),
+    [
+      accounts,
+      activeAccount,
+      alerts,
+      isSyncingProjects,
+      deployJob,
+      setDeployJob,
+      serviceDeployStates,
+      setServiceDeployState,
+      serviceHistoryMetrics,
+      syncAccountProjects,
+      addAccount,
+      updateAccount,
+      deleteAccount,
+      deleteProject,
+      refreshAccountBalances,
+      deployService,
+      restartService,
+      redeployService,
+      updateSourceService,
+      stopService,
+      startService,
+      deleteService,
+      sendCustomAlert,
+      clearAlerts,
+      addLog,
+      deletedVolumeIds,
+      markVolumeDeleted,
+      allServices,
+      totalCreditsLimit,
+      totalCreditsUsed,
+      totalCreditsRemaining,
+      healthyServicesCount,
+      crashedServicesCount,
+      stoppedServicesCount,
+    ]
+  );
+
+  const uiValue = useMemo<HubUIContextType>(
+    () => ({
+      activeAccountId,
+      setActiveAccountId,
+      activeTab,
+      setActiveTab,
+      theme,
+      toggleTheme,
+      registerBackHandler,
+      goBack,
+      showExitToast,
+      hasLowCreditAccount,
+    }),
+    [
+      activeAccountId,
+      activeTab,
+      setActiveTab,
+      theme,
+      toggleTheme,
+      registerBackHandler,
+      goBack,
+      showExitToast,
+      hasLowCreditAccount,
+    ]
+  );
+
+  const logsValue = useMemo<HubLogsContextType>(
+    () => ({
+      logs,
+      isStreamingLogs,
+      setIsStreamingLogs,
+      addLog,
+      clearLogs,
+    }),
+    [logs, isStreamingLogs, addLog, clearLogs]
+  );
+
+  return (
+    <HubDataContext.Provider value={dataValue}>
+      <HubUIContext.Provider value={uiValue}>
+        <HubLogsContext.Provider value={logsValue}>{children}</HubLogsContext.Provider>
+      </HubUIContext.Provider>
+    </HubDataContext.Provider>
+  );
 };
 
-export const useHub = () => {
-  const context = useContext(HubContext);
+export const useHubData = () => {
+  const context = useContext(HubDataContext);
   if (!context) {
-    throw new Error('useHub must be used within a HubProvider');
+    throw new Error('useHubData must be used within a HubProvider');
   }
   return context;
+};
+
+export const useHubUI = () => {
+  const context = useContext(HubUIContext);
+  if (!context) {
+    throw new Error('useHubUI must be used within a HubProvider');
+  }
+  return context;
+};
+
+export const useHubLogs = () => {
+  const context = useContext(HubLogsContext);
+  if (!context) {
+    throw new Error('useHubLogs must be used within a HubProvider');
+  }
+  return context;
+};
+
+/**
+ * Compatibility hook returning every slice merged. Prefer the slice hooks:
+ * this one re-renders on log appends and selection changes alike.
+ */
+export const useHub = (): HubContextType => {
+  const data = useHubData();
+  const ui = useHubUI();
+  const logs = useHubLogs();
+  return useMemo(() => ({ ...data, ...ui, ...logs }), [data, ui, logs]);
 };
 
 /**
@@ -1990,7 +2578,7 @@ export const useHub = () => {
  * when `isOpen` is true, and unregisters when closed.
  */
 export function useBackHandler(isOpen: boolean, onClose: () => void) {
-  const { registerBackHandler } = useHub();
+  const { registerBackHandler } = useHubUI();
   useEffect(() => {
     if (!isOpen) return;
     return registerBackHandler(() => {

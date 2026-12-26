@@ -1,10 +1,20 @@
 import express from 'express';
-import { createServer as createViteServer } from 'vite';
+import compression from 'compression';
 import dotenv from 'dotenv';
 import path from 'path';
 import dns from 'dns';
 import fs from 'fs';
+import { createHash } from 'crypto';
+import { fileURLToPath } from 'url';
 import { authGuard, mountAuthRoutes } from './src/server/auth';
+import {
+  UploadGate,
+  forwardArchiveStream,
+  drainBody,
+  MAX_SOURCE_UPLOAD_BYTES,
+  UploadTooLargeError,
+  EmptyUploadError,
+} from './src/server/sourceUpload';
 import {
   readState,
   writeState,
@@ -15,7 +25,16 @@ import {
   readStateVersion,
   readBotSettings,
   writeBotSettings,
+  stateFileUnreadable,
+  readRawState,
+  flushState,
+  flushStateSync,
 } from './src/server/stateStore';
+import { countUpstream, recordSyncDuration, countStatePut } from './src/server/metrics';
+import { monitorSyncBackoff } from './src/server/bot/monitorBackoff';
+import { createSingleFlight } from './src/server/singleFlight';
+import { createRailwaySync, SYNC_POOL_LIMIT } from './src/server/railwaySync';
+import { BoundedPool } from './src/utils/concurrency';
 import { tgGetMe, tgSendMessage, tgSendDocument, tgDownloadFile, tgErrorToPersian, botApi } from './src/server/telegram';
 import { normalizeGitHubRepo } from './src/utils/githubRepo';
 import {
@@ -38,6 +57,27 @@ dns.setDefaultResultOrder('ipv4first');
 // Cloudflare 403s backboard without one.
 const RETRY_HOSTS = ['backboard.railway.app'];
 const railwayFetchBase = globalThis.fetch.bind(globalThis);
+
+/** True only for GraphQL *queries* (read-only, safe to retry after a
+ *  transport failure). Mutations — and anything we cannot classify, e.g. the
+ *  /up source upload — are never retried: the request may have reached
+ *  Railway and taken effect even though the response was lost, and a blind
+ *  retry would create/delete/deploy twice. */
+function isIdempotentRailwayCall(url: string, init?: any): boolean {
+  if (!url.includes('/graphql')) return false;
+  const body = init?.body;
+  if (typeof body !== 'string') return false;
+  try {
+    const query = JSON.parse(body)?.query;
+    if (typeof query !== 'string') return false;
+    // Strip leading comments/whitespace; anonymous `{ ... }` is a query.
+    const head = query.replace(/^(\s|#[^\n]*\n)+/, '');
+    return head.startsWith('{') || /^query\b/.test(head);
+  } catch {
+    return false;
+  }
+}
+
 globalThis.fetch = (async (input: any, init?: any) => {
   const url = typeof input === 'string' ? input : (input && input.url) || '';
   if (!RETRY_HOSTS.some((h) => url.includes(h))) {
@@ -55,11 +95,20 @@ globalThis.fetch = (async (input: any, init?: any) => {
     // Headers constructor can fail on exotic inputs — fall through unchanged.
   }
 
+  // Every Railway call gets a timeout so a hung connection cannot pin a
+  // sync worker (pool of 6) forever. GraphQL calls: 30s. The /up source
+  // upload moves a whole archive and gets 10 minutes. A caller-provided
+  // signal always wins.
+  const callerSignal = opts.signal;
+  const timeoutMs = url.includes('/up?') || url.includes('/up/') ? 600_000 : 30_000;
+
   // Retries: mid-flight ISP drops are common on this network, and the IPv6
   // routes Cloudflare advertises are often blocked outright (EACCES /
   // ENETUNREACH). Those arrive wrapped in an AggregateError, so the whole
   // error tree has to be inspected — a single `cause.code` missed them and the
   // sync surfaced as an unreachable-Railway 502 while a browser succeeded.
+  // Only idempotent queries are retried (see isIdempotentRailwayCall); a
+  // timeout abort is not retried either — 30s already elapsed.
   const collectCodes = (err: any, out = new Set<string>(), depth = 0): Set<string> => {
     if (!err || depth > 4) return out;
     if (typeof err.code === 'string') out.add(err.code);
@@ -84,13 +133,16 @@ globalThis.fetch = (async (input: any, init?: any) => {
     'UND_ERR_SOCKET',
   ]);
 
-  const maxAttempts = 4;
+  const maxAttempts = isIdempotentRailwayCall(url, opts) ? 4 : 1;
   let lastErr: any;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      return await railwayFetchBase(input, opts);
+      countUpstream('railway');
+      const signal = callerSignal ?? AbortSignal.timeout(timeoutMs);
+      return await railwayFetchBase(input, { ...opts, signal });
     } catch (err: any) {
       lastErr = err;
+      if (err?.name === 'TimeoutError' || err?.name === 'AbortError') throw err;
       const codes = collectCodes(err);
       // No HTTP response at all means the request never reached Railway — that
       // is a transport failure, worth retrying whatever its code.
@@ -130,11 +182,22 @@ function computeCreditExpiresInDays(customer: any): number | null {
 async function startServer() {
   const app = express();
 
+  // One proxy hop (Railway's edge): req.ip then reflects the real client
+  // from X-Forwarded-For, which the login rate limiter keys on. Without it
+  // every client would share the proxy's address and one attacker's failed
+  // logins would lock the owner out. The internal-bot loopback check uses
+  // the socket address directly, so it is not affected by this setting.
+  app.set('trust proxy', 1);
+
   // Per-process internal secret: lets the in-process bot call /api routes over
   // loopback without a browser session (see auth.verifyInternalBotHeader).
   initInternalSecret();
   setBotPort(PORT);
   startBot();
+
+  // gzip for JSON API responses (full-state GET/409 payloads are MBs) and
+  // static assets. Default threshold (1kb) keeps tiny responses uncompressed.
+  app.use(compression());
 
   // 10mb: default 100kb would reject state-restore payloads before any
   // route-level parser could see them (global parser runs first).
@@ -152,11 +215,10 @@ async function startServer() {
 
   // Server-side app state (accounts, alerts) on Volume JSON file
   app.get('/api/state', (req, res) => {
-    const exists = fs.existsSync(stateFilePath());
     const state = readState();
     // File exists but can't be parsed → DO NOT return an empty state: the
     // client would treat it as "fresh install" and save empties over it.
-    if (exists && !state) {
+    if (!state && stateFileUnreadable()) {
       return res.status(500).json({ error: 'State file exists but is unreadable' });
     }
     res.json(
@@ -169,6 +231,7 @@ async function startServer() {
   });
 
   app.put('/api/state', (req, res) => {
+    countStatePut(Number(req.headers['content-length']) || 0);
     try {
       const { accounts, alerts, baseUpdatedAt } = req.body || {};
       if (!Array.isArray(accounts)) {
@@ -371,9 +434,8 @@ async function startServer() {
         });
       }
 
-      const exists = fs.existsSync(stateFilePath());
       const state = readState();
-      if (exists && !state) {
+      if (!state && stateFileUnreadable()) {
         return res.status(500).json({ error: 'فایل دیتابیس خوانا نیست' });
       }
 
@@ -500,9 +562,14 @@ async function startServer() {
   app.get('/api/backup/download', (req, res) => {
     let raw: string;
     try {
-      raw = fs.readFileSync(stateFilePath(), 'utf8');
-      const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== 'object') throw new Error('not an object');
+      // The cache is authoritative and writes are coalesced — land any
+      // pending write so the downloaded backup is not up to ~100ms stale.
+      flushStateSync();
+      if (stateFileUnreadable()) throw new Error('state file unreadable');
+      // Fresh install: no state file exists until the first save, but the
+      // backup must still download — serve the current (empty) state.
+      const parsed = readRawState() ?? { accounts: [], alerts: [], updatedAt: null };
+      raw = JSON.stringify(parsed, null, 2);
     } catch {
       return res.status(500).json({ error: 'فایل دیتابیس خوانا نیست' });
     }
@@ -551,537 +618,16 @@ async function startServer() {
   });
 
 
-  /** Real domains for one service (service + custom), with Railway ids and ports. */
-  /** A service's variables, minus Railway's own RAILWAY_* entries. Returns an
-   *  empty map on any failure so a sync never breaks over one service. */
-  async function fetchServiceVariables(
-    token: string,
-    projectId: string,
-    serviceId: string,
-    environmentId: string
-  ): Promise<Record<string, string>> {
-    if (!projectId || !serviceId || !environmentId) return {};
-    try {
-      const query = `
-        query GetServiceVariables($projectId: String!, $environmentId: String!, $serviceId: String!) {
-          variables(projectId: $projectId, environmentId: $environmentId, serviceId: $serviceId)
-        }
-      `;
-      const response = await fetch('https://backboard.railway.app/graphql/v2', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token.trim()}`,
-        },
-        body: JSON.stringify({ query, variables: { projectId, environmentId, serviceId } }),
-      });
-      const data = await response.json();
-      const vars = data?.data?.variables;
-      if (!vars || typeof vars !== 'object' || Array.isArray(vars)) return {};
-
-      const out: Record<string, string> = {};
-      for (const [key, value] of Object.entries(vars)) {
-        if (/^RAILWAY_/i.test(key)) continue;
-        out[key] = value === null || value === undefined ? '' : String(value);
-      }
-      return out;
-    } catch {
-      return {};
-    }
-  }
-
-  async function fetchServiceDomains(
-    token: string,
-    projectId: string,
-    serviceId: string,
-    environmentId: string
-  ): Promise<any[]> {
-    if (!projectId || !serviceId || !environmentId) return [];
-    try {
-      const query = `
-        query GetServiceDomains($projectId: String!, $serviceId: String!, $environmentId: String!) {
-          domains(projectId: $projectId, serviceId: $serviceId, environmentId: $environmentId) {
-            serviceDomains { id domain targetPort environmentId }
-            customDomains { id domain targetPort environmentId }
-          }
-        }
-      `;
-      const response = await fetch('https://backboard.railway.app/graphql/v2', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token.trim()}`,
-        },
-        body: JSON.stringify({ query, variables: { projectId, serviceId, environmentId } }),
-      });
-      const data = await response.json();
-      const d = data.data?.domains;
-      const out: any[] = [];
-      (d?.serviceDomains || []).forEach((sd: any) => {
-        if (!sd?.id || !sd?.domain) return;
-        out.push({
-          id: sd.id,
-          domain: sd.domain,
-          targetPort: sd.targetPort ?? null,
-          kind: 'service',
-          environmentId: sd.environmentId || environmentId,
-        });
-      });
-      (d?.customDomains || []).forEach((cd: any) => {
-        if (!cd?.id || !cd?.domain) return;
-        out.push({
-          id: cd.id,
-          domain: cd.domain,
-          targetPort: cd.targetPort ?? null,
-          kind: 'custom',
-          environmentId: cd.environmentId || environmentId,
-        });
-      });
-      return out;
-    } catch (e) {
-      console.error('fetchServiceDomains failed', e);
-      return [];
-    }
-  }
-
-  /** Maps a Railway deployment node to the hub's ServiceStatus vocabulary. */
-  function mapDeploymentStatus(node: any): string {
-    if (!node) return 'deploying'; // service created, first deployment not queued yet
-    if (node.deploymentStopped) return 'stopped';
-    switch (node.status) {
-      case 'SUCCESS':
-        return 'healthy';
-      case 'BUILDING':
-      case 'DEPLOYING':
-      case 'INITIALIZING':
-      case 'QUEUED':
-      case 'WAITING':
-      case 'NEEDS_APPROVAL':
-        return 'deploying';
-      case 'CRASHED':
-      case 'FAILED':
-        return 'crashed';
-      case 'SLEEPING':
-        return 'sleeping';
-      case 'REMOVED':
-      case 'REMOVING':
-      case 'SKIPPED':
-        return 'stopped';
-      default:
-        return 'deploying';
-    }
-  }
-
-  /** Newest deployment per service of a project (client-side sort by createdAt,
-   *  so we never depend on the connection's edge order). */
-  async function fetchLatestDeploymentsByService(
-    token: string,
-    projectId: string
-  ): Promise<Map<string, any>> {
-    const map = new Map<string, any>();
-    if (!projectId) return map;
-    try {
-      const query = `
-        query GetProjectDeployments($projectId: String!) {
-          deployments(first: 100, input: { projectId: $projectId, includeDeleted: true }) {
-            edges {
-              node {
-                id
-                status
-                statusUpdatedAt
-                createdAt
-                serviceId
-                environmentId
-                deploymentStopped
-              }
-            }
-          }
-        }
-      `;
-      const response = await fetch('https://backboard.railway.app/graphql/v2', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token.trim()}`,
-        },
-        body: JSON.stringify({ query, variables: { projectId } }),
-      });
-      const data = await response.json();
-      const nodes = (data.data?.deployments?.edges || [])
-        .map((e: any) => e?.node)
-        .filter((n: any) => n?.id && n?.serviceId)
-        .sort((a: any, b: any) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
-      for (const node of nodes) {
-        if (!map.has(node.serviceId)) map.set(node.serviceId, node);
-      }
-    } catch (e) {
-      console.error('fetchLatestDeploymentsByService failed', e);
-    }
-    return map;
-  }
-
-  /** Newest deployment of ONE service — the target for restart/redeploy/stop. */
-  async function fetchLatestServiceDeployment(
-    token: string,
-    projectId: string,
-    serviceId: string,
-    environmentId?: string
-  ): Promise<any | null> {
-    if (!projectId || !serviceId) return null;
-    try {
-      const query = `
-        query GetServiceDeployments($input: DeploymentListInput!, $first: Int) {
-          deployments(input: $input, first: $first) {
-            edges {
-              node {
-                id
-                status
-                statusUpdatedAt
-                createdAt
-                serviceId
-                environmentId
-                deploymentStopped
-              }
-            }
-          }
-        }
-      `;
-      const input: any = { projectId, serviceId, includeDeleted: true };
-      if (environmentId) input.environmentId = environmentId;
-      const response = await fetch('https://backboard.railway.app/graphql/v2', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token.trim()}`,
-        },
-        body: JSON.stringify({ query, variables: { input, first: 25 } }),
-      });
-      const data = await response.json();
-      const nodes = (data.data?.deployments?.edges || [])
-        .map((e: any) => e?.node)
-        .filter((n: any) => n?.id)
-        .sort((a: any, b: any) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
-      return nodes[0] || null;
-    } catch (e) {
-      console.error('fetchLatestServiceDeployment failed', e);
-      return null;
-    }
-  }
-
-  /** Fetches all projects. Returns `null` when the Railway API could not be reached,
-   *  so callers can distinguish a real empty account from a failed request and
-   *  avoid marking live projects as deleted. */
-  /** Runs `fn` over `items` with at most `limit` calls in flight. Railway takes
-   *  ~1s per query (projects ≈3.5s, auditLogs ≈5s), so sequential awaits are
-   *  what made a full sync take minutes. */
-  async function mapWithLimit<T, R>(
-    items: T[],
-    limit: number,
-    fn: (item: T) => Promise<R>
-  ): Promise<R[]> {
-    const results: R[] = new Array(items.length);
-    let cursor = 0;
-    const workers = Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, async () => {
-      while (true) {
-        const i = cursor++;
-        if (i >= items.length) break;
-        results[i] = await fn(items[i]);
-      }
-    });
-    await Promise.all(workers);
-    return results;
-  }
-
-  /** Project ids removed from a workspace, from `auditLogs` (Method 2). Never
-   *  throws. Cached for 5 minutes: this query costs ~5s and a project deleted
-   *  seconds ago being marked a few minutes later costs nothing. */
-  const deletedIdsCache = new Map<string, { at: number; ids: string[] }>();
-  const DELETED_IDS_TTL_MS = 5 * 60_000;
-
-  async function fetchDeletedProjectIds(token: string, wsId: string): Promise<string[]> {
-    const cached = deletedIdsCache.get(wsId);
-    if (cached && Date.now() - cached.at < DELETED_IDS_TTL_MS) return cached.ids;
-    try {
-      const res = await fetch('https://backboard.railway.app/graphql/v2', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token.trim()}`,
-        },
-        body: JSON.stringify({
-          query: `
-            query GetAuditLogs($wsId: String!) {
-              auditLogs(first: 50, workspaceId: $wsId) {
-                edges {
-                  node {
-                    eventType
-                    createdAt
-                    payload
-                  }
-                }
-              }
-            }
-          `,
-          variables: { wsId },
-        }),
-      });
-      const data = await res.json();
-      const ids: string[] = [];
-      for (const edge of data?.data?.auditLogs?.edges || []) {
-        const node = edge?.node;
-        if (!node || node.eventType !== 'Project.deleted' || !node.payload) continue;
-        // Match by unique project ID only. Railway payloads look like
-        // { id, name }; names are NOT unique (auto-created projects reuse
-        // names), so name-based matching falsely marks live projects as deleted.
-        if (typeof node.payload === 'string') {
-          ids.push(node.payload);
-        } else if (node.payload.id || node.payload.projectId) {
-          ids.push(node.payload.id || node.payload.projectId);
-        }
-      }
-      deletedIdsCache.set(wsId, { at: Date.now(), ids });
-      return ids;
-    } catch (err) {
-      console.error('Failed fetching auditLogs', err);
-      return [];
-    }
-  }
-
-  async function fetchAllProjectsWithDeleted(token: string): Promise<any[] | null> {
-    const projectMap = new Map<string, any>();
-    const deletedProjectNamesOrIds = new Set<string>();
-
-    try {
-      const meQuery = `
-        query {
-          me {
-            id
-            workspaces {
-              id
-            }
-          }
-        }
-      `;
-      const meRes = await fetch('https://backboard.railway.app/graphql/v2', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token.trim()}`,
-        },
-        body: JSON.stringify({ query: meQuery }),
-      });
-      const meData = await meRes.json();
-      const workspaces = meData.data?.me?.workspaces || [];
-
-      for (const ws of workspaces) {
-        if (!ws.id) continue;
-
-        // Method 2 (Project.deleted ids) doesn't depend on the project list, so
-        // start it FIRST and let it overlap the ~3.5s project query instead of
-        // stacking ~5s of auditLogs in front of it.
-        const auditIdsPromise = fetchDeletedProjectIds(token, ws.id);
-
-        // Method 1: Query projects with includeDeleted: true
-        const q = `
-          query GetWorkspaceProjects($wsId: String!) {
-            projects(includeDeleted: true, workspaceId: $wsId) {
-              edges {
-                node {
-                  id
-                  name
-                  description
-                  updatedAt
-                  deletedAt
-                  environments {
-                    edges {
-                      node {
-                        id
-                        name
-                      }
-                    }
-                  }
-                  services {
-                    edges {
-                      node {
-                        id
-                        name
-                        icon
-                        serviceInstances {
-                          edges {
-                            node {
-                              source {
-                                repo
-                                image
-                              }
-                            }
-                          }
-                        }
-                      }
-                    }
-                  }
-                  volumes {
-                    edges {
-                      node {
-                        id
-                        name
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        `;
-        const res = await fetch('https://backboard.railway.app/graphql/v2', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${token.trim()}`,
-          },
-          body: JSON.stringify({ query: q, variables: { wsId: ws.id } }),
-        });
-        const data = await res.json();
-        const edges = data.data?.projects?.edges || [];
-        for (const id of await auditIdsPromise) deletedProjectNamesOrIds.add(id);
-
-        // Phase 1 — per-project deployment state and per-service domains, fetched
-        // CONCURRENTLY. Both used to be awaited inside the row loop below, i.e.
-        // one Railway call after another at ~1s each; on a 32-account hub that
-        // alone was minutes of waiting before a new service could appear.
-        const liveNodes = edges
-          .map((e: any) => e?.node)
-          .filter((p: any) => p?.id && !p.deletedAt && !deletedProjectNamesOrIds.has(p.id));
-
-        const deploymentsByProject = new Map<string, Map<string, any>>();
-        await mapWithLimit(liveNodes, 6, async (p: any) => {
-          deploymentsByProject.set(p.id, await fetchLatestDeploymentsByService(token, p.id));
-        });
-
-        const domainsByService = new Map<string, any[]>();
-        const domainJobs: { projectId: string; serviceId: string; envId: string }[] = [];
-        for (const p of liveNodes) {
-          const envId = p.environments?.edges?.[0]?.node?.id || '';
-          for (const sEdge of p.services?.edges || []) {
-            const s = sEdge?.node;
-            if (s?.id) domainJobs.push({ projectId: p.id, serviceId: s.id, envId });
-          }
-        }
-        await mapWithLimit(domainJobs, 6, async (job) => {
-          domainsByService.set(
-            job.serviceId,
-            await fetchServiceDomains(token, job.projectId, job.serviceId, job.envId)
-          );
-        });
-
-        // Real service variables, so the variables modal shows what Railway
-        // actually has instead of an always-empty local map. RAILWAY_* are
-        // Railway's own ("added by Railway") and are never managed here.
-        const variablesByService = new Map<string, Record<string, string>>();
-        await mapWithLimit(domainJobs, 6, async (job) => {
-          if (!job.envId) return;
-          variablesByService.set(
-            job.serviceId,
-            await fetchServiceVariables(token, job.projectId, job.serviceId, job.envId)
-          );
-        });
-
-        // Phase 2 — assemble the rows (no more network calls).
-        for (const edge of edges) {
-          const pNode = edge.node;
-          if (!pNode || !pNode.id || projectMap.has(pNode.id)) continue;
-
-          const isDelByAudit = deletedProjectNamesOrIds.has(pNode.id);
-          const isDeleted = !!pNode.deletedAt || isDelByAudit;
-
-          const defaultEnvId = pNode.environments?.edges?.[0]?.node?.id || '';
-          // Real deployment state per service (status pill, raw Railway status,
-          // and the deployment id restart/redeploy/stop act on).
-          const latestDeployments = isDeleted
-            ? new Map<string, any>()
-            : deploymentsByProject.get(pNode.id) || new Map<string, any>();
-          const importedServices: any[] = [];
-          if (pNode.services?.edges) {
-            for (const sEdge of pNode.services.edges) {
-              const sNode = sEdge.node;
-              // Fetch real domains (with Railway ids) so the UI can list and
-              // delete them — placeholders like `name.up.railway.app` are not
-              // real and cannot be deleted.
-              const domains = isDeleted ? [] : domainsByService.get(sNode.id) || [];
-              const deployment = latestDeployments.get(sNode.id);
-              // A null source means the service was created by `railway up`:
-              // there is no repo or image to re-pull, so updating it means
-              // uploading new code.
-              const instanceSource = sNode.serviceInstances?.edges?.[0]?.node?.source;
-              const sourceKind = instanceSource?.repo
-                ? 'repo'
-                : instanceSource?.image
-                  ? 'image'
-                  : 'upload';
-              importedServices.push({
-                id: sNode.id,
-                name: sNode.name,
-                icon: sNode.icon || '',
-                templateType: 'custom',
-                imageOrRepo: sourceKind === 'repo'
-                  ? instanceSource.repo
-                  : sourceKind === 'image'
-                    ? instanceSource.image
-                    : 'railway-hosted',
-                sourceKind,
-                status: isDeleted ? 'stopped' : mapDeploymentStatus(deployment),
-                latestDeploymentId: deployment?.id || '',
-                deploymentStatus: deployment?.status || '',
-                deploymentStatusAt: deployment?.statusUpdatedAt || deployment?.createdAt || '',
-                deploymentStopped: !!deployment?.deploymentStopped,
-                cpuUsage: 0,
-                memoryUsage: 0,
-                memoryLimit: 512,
-                networkIn: 0,
-                networkOut: 0,
-                uptime: isDeleted
-                  ? 'حذف شده'
-                  : deployment
-                    ? `آخرین استقرار: ${deployment.status}`
-                    : 'در انتظار اولین استقرار',
-                restartsCount: 0,
-                region: 'us-east-1',
-                port: domains.find((d: any) => d.targetPort)?.targetPort || 8080,
-                healthEndpoint: '/health',
-                domains,
-                envVars: isDeleted ? {} : variablesByService.get(sNode.id) || {},
-                createdAt: pNode.updatedAt || new Date().toISOString(),
-                updatedAt: pNode.updatedAt || new Date().toISOString(),
-              });
-            }
-          }
-
-          projectMap.set(pNode.id, {
-            id: pNode.id,
-            name: pNode.name,
-            description: pNode.description || (isDeleted ? 'پروژه حذف شده در اکانت ریلوی' : 'پروژه استخراج شده از اکانت ریلوی'),
-            environment: 'production',
-            defaultEnvironmentId: defaultEnvId,
-            services: importedServices,
-            createdAt: pNode.updatedAt || new Date().toISOString(),
-            updatedAt: pNode.updatedAt || new Date().toISOString(),
-            isExternal: true,
-            isDeletedOnRailway: isDeleted,
-            deletedAt: pNode.deletedAt || (isDeleted ? new Date().toISOString() : undefined),
-            // Persistent disks (project.volumes) — Volume type exposes only
-            // id/name/createdAt/project/projectId, so nothing else is selectable.
-            volumes: (pNode.volumes?.edges || [])
-              .map((v: any) => v?.node)
-              .filter((v: any) => v?.id)
-              .map((v: any) => ({ id: v.id, name: v.name || '' })),
-          });
-        }
-      }
-    } catch (e) {
-      console.error('Failed fetching projects with includeDeleted', e);
-      return null;
-    }
-    return Array.from(projectMap.values());
-  }
+  // Sync fan-out (projects/deployments/domains) lives in railwaySync.ts so
+  // its call count, pool cap and error semantics are stub-testable. Service
+  // variables are NOT part of sync any more — see /api/railway/variables.
+  const railwaySync = createRailwaySync();
+  const {
+    fetchServiceVariablesDetailed,
+    fetchServiceDomainsDetailed,
+    fetchLatestServiceDeployment,
+    fetchAllProjectsWithDeleted,
+  } = railwaySync;
 
   // Validate Token & Extract Account Balance / Credit Limits Endpoint
   // Railway RETURNS workspace.preferredRegion as a GCP-style slug
@@ -1092,10 +638,19 @@ async function startServer() {
   // list (name = slug, id = short code), cached so validate/sync don't refetch.
   const KNOWN_REGION_CODES = ['iad', 'pdx', 'sfo', 'ams', 'sin'];
   let regionSlugCache: { at: number; map: Map<string, string> } | null = null;
+  /** Negative cache: when the regions query fails, don't re-fire it on every
+   *  validate/sync/volume call for the next 5 minutes. */
+  let regionSlugFailedAt = 0;
 
   async function resolveRegionCode(token: string, raw?: string | null): Promise<string | null> {
     if (!raw) return null;
     if (KNOWN_REGION_CODES.includes(raw)) return raw;
+    if (
+      (!regionSlugCache || Date.now() - regionSlugCache.at > 10 * 60 * 1000) &&
+      Date.now() - regionSlugFailedAt < 5 * 60 * 1000
+    ) {
+      return regionSlugCache?.map.get(raw) || raw;
+    }
     try {
       if (!regionSlugCache || Date.now() - regionSlugCache.at > 10 * 60 * 1000) {
         const res = await fetch('https://backboard.railway.app/graphql/v2', {
@@ -1112,13 +667,151 @@ async function startServer() {
           if (r?.name && r?.id) map.set(String(r.name), String(r.id));
         }
         regionSlugCache = { at: Date.now(), map };
+        // An empty map means the query errored (bad token / no regions):
+        // treat as failure so it is negative-cached instead of refetched.
+        if (map.size === 0) regionSlugFailedAt = Date.now();
       }
       // Unmapped slug: keep it as-is so the field never goes blank — the UI
       // renders unknown values verbatim instead of a misleading default.
       return regionSlugCache.map.get(raw) || raw;
     } catch {
+      regionSlugFailedAt = Date.now();
       return raw;
     }
+  }
+
+
+  /* ------------------------------------------------ shared me / projects
+   * Validate-token, sync-projects and plan limits used to each fire their
+   * own `me` query (sync alone paid two: one inside the projects fan-out,
+   * one for plan limits). Now one superset `me` serves all three, and
+   * concurrent callers for the same token share the in-flight request and
+   * the in-flight projects fan-out (single-flight only — nothing is cached
+   * past settle, so freshness is unchanged). Add-account therefore reuses
+   * validate's synced payload instead of re-syncing. */
+  const tokenFlightKey = (token: string) =>
+    createHash('sha256').update(String(token).trim()).digest('hex');
+
+  const ME_QUERY = `
+    query {
+      me {
+        id
+        name
+        email
+        username
+        avatar
+        workspaces {
+          id
+          name
+          plan
+          preferredRegion
+          subscriptionPlanLimit
+          customer {
+            creditBalance
+            currentUsage
+            remainingUsageCreditBalance
+            appliedCredits
+            state
+            isTrialing
+            trialDaysRemaining
+            hasExhaustedFreePlan
+            billingPeriod {
+              start
+              end
+            }
+            usageLimit {
+              hardLimit
+              softLimit
+              isOverLimit
+            }
+          }
+        }
+      }
+    }
+  `;
+
+  const meSingleFlight = createSingleFlight<{ status: number; data: any }>();
+  function fetchMe(token: string): Promise<{ status: number; data: any }> {
+    return meSingleFlight(tokenFlightKey(token), async () => {
+      const response = await fetch('https://backboard.railway.app/graphql/v2', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token.trim()}`,
+        },
+        body: JSON.stringify({ query: ME_QUERY }),
+      });
+      return { status: response.status, data: await response.json().catch(() => null) };
+    });
+  }
+
+  /** Previous synced projects for the account owning this token, so a
+   *  transient section failure keeps good domains/statuses (see railwaySync). */
+  function previousProjectsForToken(token: string): any[] {
+    const state = readState();
+    const account = (state?.accounts as any[] | undefined)?.find(
+      (a) => a && typeof a.token === 'string' && a.token.trim() === String(token).trim()
+    );
+    return Array.isArray(account?.projects) ? account.projects : [];
+  }
+
+  const projectsSingleFlight = createSingleFlight<import('./src/server/railwaySync').SyncProjectsResult>();
+  function fetchProjectsShared(
+    token: string,
+    workspaceIds: string[],
+    pool: BoundedPool
+  ): Promise<import('./src/server/railwaySync').SyncProjectsResult> {
+    return projectsSingleFlight(tokenFlightKey(token), () =>
+      fetchAllProjectsWithDeleted(token, {
+        workspaceIds,
+        previousProjects: previousProjectsForToken(token),
+        pool,
+      })
+    );
+  }
+
+  /** Plan limits / credit figures parsed from the shared `me` workspace —
+   *  no second upstream call. Region slug resolution (rare, cached) runs
+   *  through the sync pool when one is supplied so it counts against the cap. */
+  async function parsePlanLimits(token: string, ws: any, pool?: BoundedPool) {
+    const customer = ws?.customer;
+    const rawLimit = ws?.subscriptionPlanLimit?.projects;
+    const rawServiceLimit = ws?.subscriptionPlanLimit?.project?.services;
+
+    const creditUsed =
+      customer?.currentUsage !== undefined ? Number(customer.currentUsage.toFixed(4)) : null;
+    const creditRemaining =
+      customer?.remainingUsageCreditBalance !== undefined
+        ? Number(customer.remainingUsageCreditBalance.toFixed(4))
+        : customer?.creditBalance !== undefined
+          ? Number(customer.creditBalance.toFixed(4))
+          : null;
+
+    let creditLimit: number | null = null;
+    if (customer?.appliedCredits && customer.appliedCredits > 0) {
+      creditLimit = Number(customer.appliedCredits.toFixed(2));
+    } else if (customer?.usageLimit?.hardLimit) {
+      creditLimit = Number(customer.usageLimit.hardLimit.toFixed(2));
+    } else if (creditUsed !== null && creditRemaining !== null && creditUsed + creditRemaining > 0) {
+      creditLimit = Number((creditUsed + creditRemaining).toFixed(2));
+    } else if (ws?.plan === 'FREE') {
+      creditLimit = 1.0;
+    }
+
+    const resolveRegion = () => resolveRegionCode(token, ws?.preferredRegion);
+    return {
+      projectLimit: typeof rawLimit === 'number' ? rawLimit : null,
+      serviceLimitPerProject: typeof rawServiceLimit === 'number' ? rawServiceLimit : null,
+      isTrialing: !!customer?.isTrialing,
+      trialDaysRemaining: customer?.trialDaysRemaining ?? null,
+      creditExpiresInDays: computeCreditExpiresInDays(customer),
+      billingPeriodEnd: customer?.billingPeriod?.end ?? null,
+      creditLimit,
+      creditUsed,
+      creditRemaining,
+      plan: ws?.plan ?? null,
+      preferredRegion: pool ? await pool.run(resolveRegion) : await resolveRegion(),
+    };
   }
 
   app.post('/api/railway/validate-token', async (req, res) => {
@@ -1128,55 +821,8 @@ async function startServer() {
         return res.status(400).json({ valid: false, error: 'Token is missing' });
       }
 
-      const query = `
-        query {
-          me {
-            id
-            name
-            email
-            username
-            avatar
-            workspaces {
-              id
-              name
-              plan
-              preferredRegion
-              subscriptionPlanLimit
-              customer {
-                creditBalance
-                currentUsage
-                remainingUsageCreditBalance
-                appliedCredits
-                state
-                isTrialing
-                trialDaysRemaining
-                hasExhaustedFreePlan
-                billingPeriod {
-                  start
-                  end
-                }
-                usageLimit {
-                  hardLimit
-                  softLimit
-                  isOverLimit
-                }
-              }
-            }
-          }
-        }
-      `;
-
-      const response = await fetch('https://backboard.railway.app/graphql/v2', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token.trim()}`,
-        },
-        body: JSON.stringify({ query }),
-      });
-
-      const data = await response.json();
-      if (data.data && data.data.me) {
+      const { data } = await fetchMe(token);
+      if (data?.data?.me) {
         const user = data.data.me;
         const workspace = user.workspaces?.[0];
         const customer = workspace?.customer;
@@ -1212,11 +858,24 @@ async function startServer() {
           creditLimit = planName === 'FREE' ? 1.00 : 50.00;
         }
 
-        // On a failed fetch, fall back to an empty list here: account creation still
-// succeeds and the client syncs projects separately.
-        const importedProjects = (await fetchAllProjectsWithDeleted(token)) ?? [];
-        const projectsCount = importedProjects.filter(p => !p.isDeletedOnRailway).length;
-        const servicesCount = importedProjects.reduce((acc, p) => acc + p.services.length, 0);
+        // The synced projects payload IS the add-account sync result: the
+        // client and the bot build the account from it directly instead of
+        // firing a second sync fan-out. Workspace ids come from the `me`
+        // above, so the fan-out does not repeat that query either. Region
+        // resolution overlaps the fan-out through the same pool.
+        const pool = new BoundedPool(SYNC_POOL_LIMIT);
+        const workspaceIds = (user.workspaces || []).map((w: any) => w?.id).filter(Boolean);
+        const [syncResult, preferredRegion] = await Promise.all([
+          fetchProjectsShared(token, workspaceIds, pool),
+          pool.run(() => resolveRegionCode(token, workspace?.preferredRegion)),
+        ]);
+        // On a failed fetch, fall back to an empty list here: account
+        // creation still succeeds and the next sync sweep fills projects in.
+        // projectsSyncFailed tells callers that happened (the bot retries
+        // once; the web client's regular sweep covers it).
+        const importedProjects = syncResult.projects ?? [];
+        const projectsCount = importedProjects.filter((p: any) => !p.isDeletedOnRailway).length;
+        const servicesCount = importedProjects.reduce((acc: number, p: any) => acc + p.services.length, 0);
 
         return res.json({
           valid: true,
@@ -1229,7 +888,7 @@ async function startServer() {
           },
           extractedInfo: {
             workspaceId: workspace?.id || '',
-            preferredRegion: await resolveRegionCode(token, workspace?.preferredRegion),
+            preferredRegion,
             plan: isTrialing
               ? 'Trial'
               : planName === 'FREE' ? 'Free' : planName === 'HOBBY' ? 'Hobby' : 'Pro',
@@ -1246,12 +905,14 @@ async function startServer() {
             projectsCount,
             servicesCount,
             projects: importedProjects,
+            projectsSyncFailed: syncResult.projects === null,
+            staleSections: syncResult.stale,
           },
         });
       } else {
         return res.json({
           valid: false,
-          error: data.errors?.[0]?.message || 'Invalid Railway token or insufficient permissions',
+          error: data?.errors?.[0]?.message || 'Invalid Railway token or insufficient permissions',
         });
       }
     } catch (err: any) {
@@ -1315,28 +976,105 @@ async function startServer() {
   });
 
   // Dedicated endpoint to sync all current projects & services from Railway for an account token
+  /** Single-flight for sync-projects: the 20s UI sweep, the 5-minute full
+   *  sweep, the bot monitor and manual refreshes can all ask for the same
+   *  account at once; concurrent callers share ONE fan-out and get the same
+   *  response instead of multiplying Railway calls. Keyed by a SHA-256 hash
+   *  of the token so the raw token is never stored. Entries live only while
+   *  the fan-out is in flight — this is not a result cache, so freshness is
+   *  unchanged for the next sweep. */
+  const syncSingleFlight = createSingleFlight<{ status: number; body: any }>();
+
   app.post('/api/railway/sync-projects', async (req, res) => {
     try {
       const { token } = req.body;
       if (!token) return res.status(400).json({ error: 'Token is required' });
 
-      const projectsList = await fetchAllProjectsWithDeleted(token);
+      const flightKey = tokenFlightKey(token);
+      const { status, body } = await syncSingleFlight(flightKey, async () => {
+        const startedAt = Date.now();
+        try {
+          return await runSyncProjects(token);
+        } finally {
+          recordSyncDuration(Date.now() - startedAt);
+        }
+      });
+      if (status === 200) {
+        // A successful sync (manual web refresh, staggered sweep, bot)
+        // proves the account healthy: clear any monitor failure backoff
+        // so automatic monitoring resumes its normal cadence. Failures
+        // here do not record backoff — only monitor failures do, so web
+        // sync churn cannot drive the monitor's schedule.
+        const account: any = (readState()?.accounts || []).find(
+          (a: any) => a?.token === token
+        );
+        if (account?.id) monitorSyncBackoff.recordSuccess(account.id);
+      }
+      return res.status(status).json(body);
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message || 'Failed to sync projects' });
+    }
+  });
 
-      // A failed fetch must not be reported as "no projects" — the client would
-      // otherwise mark every live project as deleted on Railway.
-      if (projectsList === null) {
-        return res.status(502).json({
+  async function runSyncProjects(
+    token: string
+  ): Promise<{ status: number; body: any }> {
+    // One combined `me` feeds workspace enumeration AND plan limits (this
+    // used to be two separate me queries, one of them after the fan-out).
+    // Plan-limit parsing/region resolution overlaps the fan-out through the
+    // same bounded pool, so total in-flight upstream calls stay ≤6.
+    let meData: any;
+    try {
+      meData = (await fetchMe(token)).data;
+    } catch (err: any) {
+      console.error('sync-projects me query failed', err);
+      return {
+        status: 502,
+        body: {
           error: 'ارتباط با ریلوی برقرار نشد؛ همگامسازی انجام نشد تا وضعیت پروژهها خراب نشود.',
           code: 'RAILWAY_UNREACHABLE',
-        });
-      }
+        },
+      };
+    }
+    const me = meData?.data?.me;
+    if (!me) {
+      // Auth (or other GraphQL) failure must surface as an error, never as
+      // an empty project list the client would read as "all deleted".
+      const message = meData?.errors?.[0]?.message || 'Railway token نامعتبر است یا دسترسی کافی ندارد';
+      return {
+        status: 502,
+        body: { error: message, code: 'RAILWAY_AUTH_FAILED' },
+      };
+    }
 
-      // Also refresh the live plan limits so existing accounts pick up plan changes.
-      const quota = await fetchPlanLimits(token);
+    const pool = new BoundedPool(SYNC_POOL_LIMIT);
+    const workspaceIds = (me.workspaces || []).map((w: any) => w?.id).filter(Boolean);
+    const [syncResult, quota] = await Promise.all([
+      fetchProjectsShared(token, workspaceIds, pool),
+      parsePlanLimits(token, me.workspaces?.[0], pool),
+    ]);
 
-      return res.json({
-        projects: projectsList,
-        count: projectsList.length,
+    // A failed fetch must not be reported as "no projects" — the client would
+    // otherwise mark every live project as deleted on Railway.
+    if (syncResult.projects === null) {
+      return {
+        status: 502,
+        body: {
+          error: syncResult.authError
+            ? syncResult.error || 'Railway token نامعتبر است یا دسترسی کافی ندارد'
+            : 'ارتباط با ریلوی برقرار نشد؛ همگامسازی انجام نشد تا وضعیت پروژهها خراب نشود.',
+          code: syncResult.authError ? 'RAILWAY_AUTH_FAILED' : 'RAILWAY_UNREACHABLE',
+        },
+      };
+    }
+
+    return {
+      status: 200,
+      body: {
+        projects: syncResult.projects,
+        count: syncResult.projects.length,
+        // Sections that failed transiently and kept previous data.
+        staleSections: syncResult.stale,
         projectLimit: quota.projectLimit,
         serviceLimitPerProject: quota.serviceLimitPerProject,
         isTrialing: quota.isTrialing,
@@ -1348,120 +1086,37 @@ async function startServer() {
         creditUsed: quota.creditUsed,
         creditRemaining: quota.creditRemaining,
         plan: quota.plan,
-      });
-    } catch (err: any) {
-      return res.status(500).json({ error: err.message || 'Failed to sync projects' });
-    }
-  });
-
-  // Read the account's live plan limits and the real credit usage from Railway.
-  async function fetchPlanLimits(token: string): Promise<{
-    projectLimit: number | null;
-    serviceLimitPerProject: number | null;
-    isTrialing: boolean;
-    trialDaysRemaining: number | null;
-    creditExpiresInDays: number | null;
-    billingPeriodEnd: string | null;
-    creditLimit: number | null;
-    creditUsed: number | null;
-    creditRemaining: number | null;
-    plan: string | null;
-    preferredRegion: string | null;
-  }> {
-    const query = `
-      query {
-        me {
-          workspaces {
-            plan
-            preferredRegion
-            subscriptionPlanLimit
-            customer {
-              isTrialing
-              trialDaysRemaining
-              currentUsage
-              remainingUsageCreditBalance
-              creditBalance
-              appliedCredits
-              billingPeriod {
-                start
-                end
-              }
-              usageLimit {
-                hardLimit
-              }
-            }
-          }
-        }
-      }
-    `;
-    try {
-      const response = await fetch('https://backboard.railway.app/graphql/v2', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token.trim()}`,
-        },
-        body: JSON.stringify({ query }),
-      });
-      const data = await response.json();
-      const ws = data.data?.me?.workspaces?.[0];
-      const customer = ws?.customer;
-      const rawLimit = ws?.subscriptionPlanLimit?.projects;
-      const rawServiceLimit = ws?.subscriptionPlanLimit?.project?.services;
-
-      const creditUsed =
-        customer?.currentUsage !== undefined ? Number(customer.currentUsage.toFixed(4)) : null;
-      const creditRemaining =
-        customer?.remainingUsageCreditBalance !== undefined
-          ? Number(customer.remainingUsageCreditBalance.toFixed(4))
-          : customer?.creditBalance !== undefined
-            ? Number(customer.creditBalance.toFixed(4))
-            : null;
-
-      let creditLimit: number | null = null;
-      if (customer?.appliedCredits && customer.appliedCredits > 0) {
-        creditLimit = Number(customer.appliedCredits.toFixed(2));
-      } else if (customer?.usageLimit?.hardLimit) {
-        creditLimit = Number(customer.usageLimit.hardLimit.toFixed(2));
-      } else if (creditUsed !== null && creditRemaining !== null && creditUsed + creditRemaining > 0) {
-        creditLimit = Number((creditUsed + creditRemaining).toFixed(2));
-      } else if (ws?.plan === 'FREE') {
-        creditLimit = 1.0;
-      }
-
-      return {
-        projectLimit: typeof rawLimit === 'number' ? rawLimit : null,
-        serviceLimitPerProject: typeof rawServiceLimit === 'number' ? rawServiceLimit : null,
-        isTrialing: !!customer?.isTrialing,
-        trialDaysRemaining: customer?.trialDaysRemaining ?? null,
-        creditExpiresInDays: computeCreditExpiresInDays(customer),
-        billingPeriodEnd: customer?.billingPeriod?.end ?? null,
-        creditLimit,
-        creditUsed,
-        creditRemaining,
-        plan: ws?.plan ?? null,
-        preferredRegion: await resolveRegionCode(token, ws?.preferredRegion),
-      };
-    } catch (err) {
-      console.error('fetchPlanLimits failed', err);
-      return {
-        projectLimit: null,
-        serviceLimitPerProject: null,
-        isTrialing: false,
-        trialDaysRemaining: null,
-        creditExpiresInDays: null,
-        billingPeriodEnd: null,
-        creditLimit: null,
-        creditUsed: null,
-        creditRemaining: null,
-        plan: null,
-        preferredRegion: null,
-      };
-    }
+      },
+    };
   }
 
   // Helper function to resolve real workspaceId, projectId, and defaultEnvironmentId
-  async function resolveRailwayTargetIds(token: string, inputProjectId?: string, inputWorkspaceId?: string, skipAutoCreate = false) {
+  async function resolveRailwayTargetIds(
+    token: string,
+    inputProjectId?: string,
+    inputWorkspaceId?: string,
+    skipAutoCreate = false,
+    knownEnvironmentId?: string
+  ) {
+    // Skip-if-UUID: when the caller already supplied the project AND a real
+    // environment UUID, the me→workspaces→projects→environments enumeration
+    // would only echo them back — skip the upstream call entirely. Callers
+    // that need requestedProjectMissing detection (deploy endpoints, which
+    // recreate a vanished project) do NOT pass knownEnvironmentId, so their
+    // behavior is unchanged; missing/partial ids fall through to the full
+    // enumeration exactly as before.
+    if (
+      inputProjectId &&
+      knownEnvironmentId &&
+      /^[0-9a-f-]{36}$/i.test(knownEnvironmentId)
+    ) {
+      return {
+        workspaceId: inputWorkspaceId || '',
+        projectId: inputProjectId,
+        environmentId: knownEnvironmentId,
+        requestedProjectMissing: false,
+      };
+    }
     let resolvedWorkspaceId = inputWorkspaceId || '';
     let resolvedProjectId = inputProjectId || '';
     let resolvedEnvId = '';
@@ -1707,10 +1362,12 @@ async function startServer() {
       const { token, workspaceId, name, description, isPublic } = req.body;
       if (!token) return res.status(400).json({ error: 'Token is required' });
 
-      // Resolve workspaceId if missing (never auto-create here — quota is
-      // checked below and the projectCreate mutation handles creation).
-      const targets = await resolveRailwayTargetIds(token, undefined, workspaceId, true);
-      const wsId = workspaceId || targets.workspaceId;
+      // Resolve workspaceId only when missing (never auto-create here —
+      // quota is checked below and the projectCreate mutation handles
+      // creation). A supplied workspaceId needs no enumeration call.
+      const wsId =
+        workspaceId ||
+        (await resolveRailwayTargetIds(token, undefined, undefined, true)).workspaceId;
 
       if (!wsId) {
         return res.status(400).json({ error: 'Could not resolve Railway workspaceId for token' });
@@ -2084,12 +1741,26 @@ async function startServer() {
 
   // Local source deploy: the app has no GitHub repo to point Railway at, so it
   // builds a gzipped tarball in the browser (see src/utils/sourceBundle.ts) and
-  // posts it here, raw, to the same private endpoint `railway up` uses. Express
-  // must not touch the body — it is already a binary archive.
+  // posts it here, raw, to the same private endpoint `railway up` uses. The
+  // body streams straight through to Railway (see sourceUpload.ts) — it is
+  // never buffered whole, so a max-size archive no longer costs ~500MB of RAM.
+  const sourceUploadGate = new UploadGate(2);
   app.post(
     '/api/railway/deploy/source-upload',
-    express.raw({ type: '*/*', limit: '250mb' }),
     async (req, res) => {
+      const releaseUpload = sourceUploadGate.tryAcquire();
+      // Error replies go out only after the request body is drained, or the
+      // socket reset hides the JSON error from a client still uploading.
+      const rejectAfterDrain = async (status: number, body: Record<string, unknown>) => {
+        await drainBody(req).catch(() => {});
+        if (!res.headersSent && !res.destroyed) res.status(status).json(body);
+      };
+      if (!releaseUpload) {
+        return rejectAfterDrain(429, {
+          error: 'دو آپلود سورس هم‌زمان در حال انجام است؛ کمی بعد دوباره تلاش کنید.',
+          code: 'UPLOAD_BUSY',
+        });
+      }
       try {
         // The Railway token travels in a header, never the query string, so it
         // cannot end up in an access log.
@@ -2100,13 +1771,26 @@ async function startServer() {
         const message = String(req.query.message || '').trim();
         const name = String(req.query.name || '').trim();
 
-        if (!token) return res.status(400).json({ error: 'توکن اکانت ریلوی ارسال نشده است.' });
+        if (!token) {
+          return rejectAfterDrain(400, { error: 'توکن اکانت ریلوی ارسال نشده است.' });
+        }
         // No projectId is not a client error: an account that has never deployed
         // has no project yet, and resolveRailwayTargetIds creates one below.
 
-        const body = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
-        if (body.length === 0) {
-          return res.status(400).json({ error: 'آرشیو سورس خالی است.' });
+        // Both real callers send Content-Length (browser Blob, bot Buffer);
+        // it is forwarded upstream so Railway sees the same framing as the
+        // old buffered upload. Absent/chunked bodies stream chunked with
+        // the cap enforced while counting (forwardArchiveStream).
+        const declaredLength = Number(req.headers['content-length']);
+        const contentLength =
+          Number.isFinite(declaredLength) && declaredLength >= 0 ? declaredLength : null;
+        if (contentLength === 0) {
+          return rejectAfterDrain(400, { error: 'آرشیو سورس خالی است.' });
+        }
+        if (contentLength !== null && contentLength > MAX_SOURCE_UPLOAD_BYTES) {
+          return rejectAfterDrain(413, {
+            error: 'آرشیو سورس برای آپلود خیلی بزرگ است. فایل‌های سنگین (dist، build، node_modules) را حذف کنید.',
+          });
         }
 
         const targets = await resolveRailwayTargetIds(token, projectId);
@@ -2118,21 +1802,21 @@ async function startServer() {
         if (projectId && targets.requestedProjectMissing) {
           const replacement = await createReplacementProject(token, targets.workspaceId);
           if (!replacement.ok) {
-            return res.status(403).json({ error: replacement.error, code: replacement.code });
+            return rejectAfterDrain(403, { error: replacement.error, code: replacement.code });
           }
           realProjId = replacement.projectId;
           realEnvId = replacement.environmentId;
         }
 
         if (!realProjId) {
-          return res.status(400).json({
+          return rejectAfterDrain(400, {
             error:
               'پروژهای روی ریلوی برای این اکانت پیدا نشد. یک پروژه در داشبورد ریلوی بسازید و بعد همگامسازی (Sync) کنید.',
             code: 'NO_PROJECT',
           });
         }
         if (!realEnvId) {
-          return res.status(400).json({
+          return rejectAfterDrain(400, {
             error: 'محیط (environment) برای این پروژه پیدا نشد.',
             code: 'NO_ENVIRONMENT',
           });
@@ -2142,13 +1826,10 @@ async function startServer() {
         if (message) params.set('message', message);
         const upUrl = `https://backboard.railway.app/project/${realProjId}/environment/${realEnvId}/up?${params.toString()}`;
 
-        const response = await fetch(upUrl, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/gzip',
-            'Authorization': `Bearer ${token}`,
-          },
-          body: new Uint8Array(body),
+        const { response } = await forwardArchiveStream(req, {
+          url: upUrl,
+          token,
+          contentLength,
         });
 
         // UpResponse is camelCase: { deploymentId, url, logsUrl, deploymentDomain }.
@@ -2241,7 +1922,22 @@ async function startServer() {
           resolvedEnvironmentId: realEnvId,
         });
       } catch (err: any) {
-        return res.status(500).json({ error: err.message || 'Source upload failed' });
+        if (err instanceof EmptyUploadError) {
+          return rejectAfterDrain(400, { error: 'آرشیو سورس خالی است.' });
+        }
+        if (err instanceof UploadTooLargeError) {
+          // Upstream request was aborted mid-stream; drain whatever the
+          // client still sends so it can read this response.
+          return rejectAfterDrain(413, {
+            error: 'آرشیو سورس برای آپلود خیلی بزرگ است. فایل‌های سنگین (dist، build، node_modules) را حذف کنید.',
+          });
+        }
+        if (!res.headersSent && !res.destroyed) {
+          return res.status(500).json({ error: err.message || 'Source upload failed' });
+        }
+        return;
+      } finally {
+        releaseUpload();
       }
     }
   );
@@ -2489,13 +2185,42 @@ async function startServer() {
     }
   });
 
+  // Lazy per-service variables — sync no longer fetches these for every
+  // service on every sweep. The variables modal / bot vars screen call this
+  // when they open. Failure returns 502 with the Railway error instead of an
+  // empty map, so the UI can tell "no variables" from "fetch failed" and
+  // never lets an edit proceed from a false-empty list.
+  app.post('/api/railway/variables', async (req, res) => {
+    try {
+      const { token, projectId, serviceId, environmentId } = req.body;
+      if (!token || !projectId || !serviceId) {
+        return res.status(400).json({ error: 'token, projectId and serviceId are required' });
+      }
+      let envId = environmentId && /^[0-9a-f-]{36}$/i.test(environmentId) ? environmentId : '';
+      if (!envId) {
+        const targets = await resolveRailwayTargetIds(token, projectId, undefined, true);
+        envId = targets.environmentId || '';
+      }
+      if (!envId) {
+        return res.status(400).json({ error: 'Could not resolve Railway environmentId' });
+      }
+      const result = await fetchServiceVariablesDetailed(token, projectId, serviceId, envId);
+      if (!result.ok) {
+        return res.status(502).json({ error: result.error || 'Failed to fetch service variables' });
+      }
+      return res.json({ variables: result.value, environmentId: envId });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message || 'Failed to fetch service variables' });
+    }
+  });
+
   // 1. Variable Upsert Proxy
   app.post('/api/railway/variables/upsert', async (req, res) => {
     try {
       const { token, projectId, environmentId, serviceId, name, value, skipDeploys = false } = req.body;
       if (!token || !name) return res.status(400).json({ error: 'token and name are required' });
 
-      const targets = await resolveRailwayTargetIds(token, projectId);
+      const targets = await resolveRailwayTargetIds(token, projectId, undefined, false, environmentId);
       const realProjId = targets.projectId;
       const realEnvId = environmentId || targets.environmentId;
 
@@ -2536,7 +2261,7 @@ async function startServer() {
       const { token, projectId, environmentId, serviceId, name } = req.body;
       if (!token || !name) return res.status(400).json({ error: 'token and name are required' });
 
-      const targets = await resolveRailwayTargetIds(token, projectId);
+      const targets = await resolveRailwayTargetIds(token, projectId, undefined, false, environmentId);
       const realProjId = targets.projectId;
       const realEnvId = environmentId || targets.environmentId;
 
@@ -2687,7 +2412,7 @@ async function startServer() {
       }
 
       // customDomainCreate DOES take projectId + a real environment UUID.
-      const targets = await resolveRailwayTargetIds(token, projectId, undefined, true);
+      const targets = await resolveRailwayTargetIds(token, projectId, undefined, true, environmentId);
       const realProjId = projectId || targets.projectId;
       let realEnvId = environmentId && /^[0-9a-f-]{36}$/i.test(environmentId) ? environmentId : targets.environmentId || '';
       if (!realProjId || !realEnvId) {
@@ -2786,8 +2511,13 @@ async function startServer() {
       if (!envId) {
         return res.status(400).json({ error: 'Could not resolve Railway environmentId' });
       }
-      const domains = await fetchServiceDomains(token, projectId, serviceId, envId);
-      return res.json({ domains, environmentId: envId });
+      const result = await fetchServiceDomainsDetailed(token, projectId, serviceId, envId);
+      if (!result.ok) {
+        // Surface the failure: returning [] here used to wipe the domain
+        // list in the UI/state on a transient Railway error.
+        return res.status(502).json({ error: result.error || 'Failed to list domains' });
+      }
+      return res.json({ domains: result.value, environmentId: envId });
     } catch (err: any) {
       return res.status(500).json({ error: err.message || 'Failed to list domains' });
     }
@@ -2823,6 +2553,14 @@ async function startServer() {
 
   // Deployment status list — used to poll a githubRepoDeploy until
   // SUCCESS / FAILED. Query shape: deployments(first, input: { projectId }).
+  /** Clamp a client-controlled limit to [1, max] with a sane default, so a
+   *  huge/negative/NaN value cannot make Railway return unbounded payloads. */
+  function clampLimit(value: unknown, fallback: number, max: number): number {
+    const n = Math.floor(Number(value));
+    if (!Number.isFinite(n) || n <= 0) return fallback;
+    return Math.min(n, max);
+  }
+
   app.post('/api/railway/deployments', async (req, res) => {
     try {
       const { token, projectId } = req.body;
@@ -2885,7 +2623,7 @@ async function startServer() {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${token.trim()}`,
         },
-        body: JSON.stringify({ query, variables: { deploymentId, limit: Number(limit) || 50 } }),
+        body: JSON.stringify({ query, variables: { deploymentId, limit: clampLimit(limit, 50, 1000) } }),
       });
 
       const data = await response.json();
@@ -2921,7 +2659,7 @@ async function startServer() {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${token.trim()}`,
         },
-        body: JSON.stringify({ query, variables: { deploymentId, limit: Number(limit) || 300 } }),
+        body: JSON.stringify({ query, variables: { deploymentId, limit: clampLimit(limit, 300, 1000) } }),
       });
 
       const data = await response.json();
@@ -2953,6 +2691,15 @@ async function startServer() {
       const clean = measurements.filter((m: any) => typeof m === 'string' && ALLOWED_METRIC_MEASUREMENTS.has(m));
       if (clean.length === 0) {
         return res.status(400).json({ error: 'No valid measurements requested' });
+      }
+      // Cap the requested window (the UI asks for 30 minutes): an unbounded
+      // range with a tiny sample rate would make Railway return a huge series.
+      let cappedStartDate = startDate;
+      const startMs = new Date(startDate).getTime();
+      const endMs = endDate ? new Date(endDate).getTime() : Date.now();
+      const MAX_METRICS_WINDOW_MS = 90 * 24 * 60 * 60 * 1000;
+      if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs - startMs > MAX_METRICS_WINDOW_MS) {
+        cappedStartDate = new Date(endMs - MAX_METRICS_WINDOW_MS).toISOString();
       }
 
       const query = `
@@ -2993,12 +2740,12 @@ async function startServer() {
           query,
           variables: {
             measurements: clean,
-            startDate,
+            startDate: cappedStartDate,
             endDate: endDate || undefined,
             serviceId: serviceId || undefined,
             projectId: projectId || undefined,
             environmentId: environmentId || undefined,
-            sampleRateSeconds: sampleRateSeconds || undefined,
+            sampleRateSeconds: sampleRateSeconds ? clampLimit(sampleRateSeconds, 120, 86_400) : undefined,
           },
         }),
       });
@@ -3007,6 +2754,134 @@ async function startServer() {
       return res.status(response.status).json(data);
     } catch (err: any) {
       return res.status(500).json({ error: err.message || 'Failed to fetch metrics' });
+    }
+  });
+
+  // Convert an expired-Trial workspace to the Free plan
+  // (customerCreateFreePlanSubscription) so it doesn't need a trip to the
+  // Railway dashboard. The mutation takes the workspace's CUSTOMER id,
+  // which differs from the workspace id, so it is resolved first.
+  app.post('/api/railway/account/convert-to-free', async (req, res) => {
+    try {
+      const { token, workspaceId } = req.body;
+      if (!token) return res.status(400).json({ error: 'token is required' });
+      const headers = {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${token.trim()}`,
+      };
+      const gql = async (query: string, variables?: any) => {
+        const r = await fetch('https://backboard.railway.app/graphql/v2', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ query, variables }),
+        });
+        return { status: r.status, data: await r.json().catch(() => ({})) };
+      };
+
+      const meRes = await gql(`query { me { workspaces { id plan customer { id } } } }`);
+      if (meRes.data.errors?.length) {
+        return res.status(502).json({ error: meRes.data.errors[0]?.message || 'خواندن ورک‌اسپیس از ریلوی ناموفق بود.' });
+      }
+      const workspaces = meRes.data.data?.me?.workspaces || [];
+      const ws = workspaceId
+        ? workspaces.find((w: any) => w.id === workspaceId)
+        : workspaces.length === 1
+          ? workspaces[0]
+          : null;
+      if (!ws) {
+        return res.status(409).json({ error: 'ورک‌اسپیس این اکانت مشخص نیست؛ ابتدا اکانت را همگام‌سازی کنید.' });
+      }
+      if (!ws.customer?.id) {
+        return res.status(409).json({ error: 'برای این ورک‌اسپیس مشتری (customer) در ریلوی ثبت نشده است.' });
+      }
+
+      const mut = await gql(
+        `mutation ConvertToFree($id: String!) { customerCreateFreePlanSubscription(id: $id) }`,
+        { id: ws.customer.id }
+      );
+      if (mut.data.errors?.length) {
+        const raw = mut.data.errors[0]?.message || '';
+        // Railway allows one Free workspace per admin user; say so plainly
+        // instead of surfacing the raw English rejection.
+        const friendly = /already admin of another free workspace/i.test(raw)
+          ? 'این کاربر ادمین یک ورک‌اسپیس Free دیگر هم هست و Railway برای هر ادمین فقط یک ورک‌اسپیس Free اجازه می‌دهد؛ این اکانت با این ادمین قابل تبدیل نیست.'
+          : raw || 'تبدیل به پلن Free در ریلوی ناموفق بود.';
+        return res.status(502).json({ error: friendly });
+      }
+
+      // Confirm the plan actually flipped before reporting success.
+      const after = await gql(`query { me { workspaces { id plan } } }`);
+      const planAfter = (after.data.data?.me?.workspaces || []).find((w: any) => w.id === ws.id)?.plan || null;
+      return res.json({ ok: true, planBefore: ws.plan || null, planAfter });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message || 'Convert to Free plan failed' });
+    }
+  });
+
+  // 5a. Service Instance Build/Run Config Read Proxy
+  // The build-config modal must show the service's CURRENT settings, not
+  // client-side defaults — saving defaults over a real config would break
+  // the service's next deploy.
+  app.post('/api/railway/service/instance-config', async (req, res) => {
+    try {
+      const { token, projectId, serviceId, environmentId } = req.body;
+      if (!token || !serviceId) return res.status(400).json({ error: 'token and serviceId are required' });
+
+      // environmentId is non-null on serviceInstance; resolve it from the
+      // latest deployment when the client doesn't know it.
+      let envId = environmentId;
+      if (!envId && projectId) {
+        const latest = await fetchLatestServiceDeployment(token, projectId, serviceId);
+        envId = latest?.environmentId;
+      }
+      if (!envId) {
+        return res.status(409).json({
+          error: 'محیط (environment) این سرویس مشخص نیست؛ ابتدا پروژه را همگام‌سازی کنید.',
+          code: 'NO_ENVIRONMENT',
+        });
+      }
+
+      const response = await fetch('https://backboard.railway.app/graphql/v2', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token.trim()}`,
+        },
+        body: JSON.stringify({
+          query: `
+            query GetInstanceConfig($serviceId: String!, $environmentId: String!) {
+              serviceInstance(serviceId: $serviceId, environmentId: $environmentId) {
+                builder
+                buildCommand
+                startCommand
+                rootDirectory
+                healthcheckPath
+              }
+            }
+          `,
+          variables: { serviceId, environmentId: envId },
+        }),
+      });
+
+      const data = await response.json();
+      if (data.errors?.length) {
+        return res.status(response.ok ? 502 : response.status).json({
+          error: data.errors[0]?.message || 'خواندن تنظیمات بیلد از ریلوی ناموفق بود.',
+        });
+      }
+      const inst = data.data?.serviceInstance;
+      if (!inst) return res.status(404).json({ error: 'سرویس در ریلوی پیدا نشد.' });
+      return res.json({
+        config: {
+          builder: inst.builder ?? null,
+          buildCommand: inst.buildCommand ?? null,
+          startCommand: inst.startCommand ?? null,
+          rootDirectory: inst.rootDirectory ?? null,
+          healthcheckPath: inst.healthcheckPath ?? null,
+        },
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message || 'Failed to fetch service instance config' });
     }
   });
 
@@ -3022,12 +2897,14 @@ async function startServer() {
         }
       `;
 
+      // undefined leaves a field unchanged; an empty string clears it
+      // (null) so the modal can remove a build/start command again.
       const input: any = {};
-      if (buildCommand) input.buildCommand = buildCommand;
-      if (startCommand) input.startCommand = startCommand;
-      if (builder) input.builder = builder;
-      if (rootDirectory) input.rootDirectory = rootDirectory;
-      if (healthcheckPath) input.healthcheckPath = healthcheckPath;
+      if (buildCommand !== undefined) input.buildCommand = buildCommand || null;
+      if (startCommand !== undefined) input.startCommand = startCommand || null;
+      if (builder !== undefined) input.builder = builder || null;
+      if (rootDirectory !== undefined) input.rootDirectory = rootDirectory || null;
+      if (healthcheckPath !== undefined) input.healthcheckPath = healthcheckPath || null;
       if (region) input.region = region;
 
       const response = await fetch('https://backboard.railway.app/graphql/v2', {
@@ -3292,22 +3169,75 @@ async function startServer() {
   });
 
   if (!isProduction) {
+    // Dynamic import: vite is a devDependency and must not be required by
+    // the compiled production server.
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distPath));
+    // Compiled server lives in build/ (one level below the repo root, next
+    // to dist/); tsx dev runs server.ts at the root. Resolve dist relative
+    // to this module first, then cwd, so both layouts find the frontend.
+    const moduleDir = path.dirname(fileURLToPath(import.meta.url));
+    const distCandidates = [
+      path.resolve(moduleDir, '..', 'dist'),
+      path.resolve(moduleDir, 'dist'),
+      path.resolve(process.cwd(), 'dist'),
+    ];
+    const distPath =
+      distCandidates.find((candidate) => fs.existsSync(path.join(candidate, 'index.html'))) ||
+      distCandidates[0];
+    app.use(
+      express.static(distPath, {
+        // Hashed /assets/* files are immutable by construction (Vite content
+        // hash in the filename) — cache them for a year. Everything else
+        // (index.html, service worker, manifest, icons) must revalidate so a
+        // new deploy is picked up immediately.
+        setHeaders: (res, filePath) => {
+          if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      })
+    );
     app.get('*', (req, res) => {
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const httpServer = app.listen(PORT, '0.0.0.0', () => {
     console.log(`🚀 Railway Hub server running at http://0.0.0.0:${PORT}`);
   });
+
+  // State writes are coalesced (~100ms); flush before exit so a Railway
+  // redeploy/restart (SIGTERM) never loses the last write. Force-exit after
+  // 5s so a hung flush cannot block shutdown past the platform grace period.
+  let shuttingDown = false;
+  const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`Received ${signal}, flushing state and shutting down...`);
+    const force = setTimeout(() => process.exit(0), 5000);
+    force.unref?.();
+    httpServer.close();
+    flushState()
+      .catch(() => {
+        try {
+          flushStateSync();
+        } catch {
+          // Nothing more we can do during shutdown.
+        }
+      })
+      .finally(() => process.exit(0));
+  };
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
 startServer().catch((err) => {

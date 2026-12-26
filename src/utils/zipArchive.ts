@@ -30,14 +30,36 @@ function crc32(bytes: Uint8Array): number {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
-async function inflateRaw(bytes: Uint8Array): Promise<Uint8Array> {
+async function inflateRaw(bytes: Uint8Array, maxBytes: number): Promise<Uint8Array> {
   if (typeof DecompressionStream === 'undefined') {
     throw new Error('محیط اجرا از باز کردن فایل zip پشتیبانی نمی‌کند.');
   }
   const stream = new Blob([bytes as unknown as BlobPart])
     .stream()
     .pipeThrough(new DecompressionStream('deflate-raw'));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
+  // Read with a hard cap: the central directory's declared uncompressed size
+  // is attacker-controlled, so the inflated total is enforced on the actual
+  // bytes, not the header's claim (zip-bomb guard).
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => {});
+      throw new Error('محتوای فایل zip پس از باز شدن بیش از حد مجاز است. پوشه‌های سنگین را حذف و zip را دوباره بسازید.');
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return out;
 }
 
 interface ZipEntryMeta {
@@ -149,7 +171,7 @@ function readCentralDirectory(view: DataView): ZipEntryMeta[] {
   return entries;
 }
 
-async function readZipData(view: DataView, entry: ZipEntryMeta): Promise<Uint8Array> {
+async function readZipData(view: DataView, entry: ZipEntryMeta, maxBytes: number): Promise<Uint8Array> {
   const local = entry.localHeaderOffset;
   if (local + 30 > view.byteLength || view.getUint32(local, true) !== 0x04034b50) {
     throw new Error(`فایل «${entry.name}» داخل zip سالم نیست.`);
@@ -163,7 +185,7 @@ async function readZipData(view: DataView, entry: ZipEntryMeta): Promise<Uint8Ar
   if (entry.method === 0) {
     data = new Uint8Array(raw);
   } else if (entry.method === 8) {
-    data = await inflateRaw(raw);
+    data = await inflateRaw(raw, maxBytes);
   } else {
     throw new Error(`فایل «${entry.name}» با روش فشرده‌سازی پشتیبانی‌نشده (${entry.method}) ذخیره شده است.`);
   }
@@ -178,16 +200,30 @@ async function readZipData(view: DataView, entry: ZipEntryMeta): Promise<Uint8Ar
  * Parses a .zip held in memory into source entries.
  * `maxUncompressedBytes` caps the inflated total, since a zip's compressed size
  * says nothing about how much a malicious archive could expand to.
+ *
+ * `shouldRead` (Phase 5) decides per entry, from its path alone, whether its
+ * contents are worth inflating at all — ignore rules are applied BEFORE the
+ * bytes are read, not after. Skipped entries still appear in the result as
+ * placeholders (`data: null`, `directory: false`) so file listings, counts
+ * and sensitive-file warnings see the same paths as before; only the memory
+ * is saved. The size cap then counts only entries actually read, so a zip
+ * whose bulk is ignored content (node_modules, dist) is no longer rejected
+ * for bytes that would have been dropped anyway.
  */
 export async function readZipEntries(
   bytes: Uint8Array,
-  maxUncompressedBytes: number
+  maxUncompressedBytes: number,
+  shouldRead?: (path: string, isDirectory: boolean) => boolean
 ): Promise<ZipSourceEntry[]> {
   const view = new DataView(bytes.buffer as ArrayBuffer, bytes.byteOffset, bytes.byteLength);
   const metas = readCentralDirectory(view);
 
+  const entryPath = (meta: ZipEntryMeta) => meta.name.replace(/^\/+/, '').replace(/\/+$/, '');
+  const readable = (meta: ZipEntryMeta) =>
+    !meta.isDirectory && (!shouldRead || shouldRead(entryPath(meta), false));
+
   const inflatedTotal = metas.reduce(
-    (sum, meta) => sum + (meta.isSymlink ? 0 : meta.uncompressedSize),
+    (sum, meta) => sum + (meta.isSymlink || !readable(meta) ? 0 : meta.uncompressedSize),
     0
   );
   if (inflatedTotal > maxUncompressedBytes) {
@@ -195,19 +231,39 @@ export async function readZipEntries(
   }
 
   const entries: ZipSourceEntry[] = [];
+  let inflatedSoFar = 0;
   for (const meta of metas) {
     if (meta.isSymlink) continue;
     if (meta.name.startsWith('__MACOSX/') || meta.name.endsWith('.DS_Store')) continue;
     if (meta.flags & 0x0001) {
       throw new Error(`فایل «${meta.name}» رمزگذاری شده است؛ zip بدون رمز بسازید.`);
     }
+    let data: Uint8Array | null = null;
+    if (readable(meta)) {
+      // Per-entry cap is the remaining budget, enforced on actual inflated
+      // bytes in inflateRaw — declared sizes alone cannot be trusted.
+      data = await readZipData(view, meta, maxUncompressedBytes - inflatedSoFar);
+      inflatedSoFar += data.length;
+      if (inflatedSoFar > maxUncompressedBytes) {
+        throw new Error('محتوای فایل zip پس از باز شدن بیش از حد مجاز است. پوشه‌های سنگین را حذف و zip را دوباره بسازید.');
+      }
+    }
     entries.push({
-      path: meta.name.replace(/^\/+/, '').replace(/\/+$/, ''),
-      data: meta.isDirectory ? null : await readZipData(view, meta),
+      path: entryPath(meta),
+      data,
       directory: meta.isDirectory,
     });
   }
 
   if (entries.length === 0) throw new Error('فایل zip خالی است.');
   return entries;
+}
+
+/** Entry paths in a zip without inflating anything — lets callers read the
+ *  ignore files first and only then decide what else is worth inflating. */
+export function listZipEntryPaths(bytes: Uint8Array): string[] {
+  const view = new DataView(bytes.buffer as ArrayBuffer, bytes.byteOffset, bytes.byteLength);
+  return readCentralDirectory(view)
+    .filter((meta) => !meta.isSymlink)
+    .map((meta) => meta.name.replace(/^\/+/, '').replace(/\/+$/, ''));
 }

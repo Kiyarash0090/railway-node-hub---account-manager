@@ -26,7 +26,8 @@ import {
 } from './sessions';
 import { splitMessage, truncate } from './format';
 import { extractTarGz } from './tar';
-import { zipToTarGz } from './archive';
+import { zipToTarGz, MAX_ARCHIVE_BYTES } from './archive';
+import type { TarEntry } from './tar';
 import { parseDockerfile } from '../../utils/sourceFiles';
 import {
   apiPost,
@@ -54,12 +55,17 @@ import {
   findProject,
   findService,
   servicesOfAccount,
+  markAccountStale,
+  patchRemoveService,
+  patchMarkProjectDeleted,
+  patchAddServiceDomain,
+  upsertVariables,
   buildBackupPayload,
   rememberBackup,
   lastBackupRecord,
   applyBackupJson,
 } from './railway';
-import { readBotSettings } from '../stateStore';
+import { readBotSettings, writeBotSettings } from '../stateStore';
 import type { TelegramConfig } from '../../types';
 
 type Ref = { accountId?: string; projectId?: string; serviceId?: string; environmentId?: string; volumeId?: string; domainId?: string; domainKind?: 'service' | 'custom'; page?: number; extra?: Record<string, string> };
@@ -710,7 +716,14 @@ export async function dispatchCallback(cfg: TelegramConfig, cq: any, fallbackCha
       }
       setConfirmPending(chatId, {
         action: 'domain-delete',
-        params: { accountId: serviceRef.accountId, id: domainId, kind: ref.domainKind || 'service' },
+        params: {
+          accountId: serviceRef.accountId,
+          projectId: serviceRef.projectId,
+          serviceId: serviceRef.serviceId,
+          environmentId: serviceRef.environmentId || '',
+          id: domainId,
+          kind: ref.domainKind || 'service',
+        },
         expiresAt: Date.now() + 60_000,
       });
       await answerCbq(cfg, answerId, undefined, false, platform);
@@ -842,7 +855,7 @@ export async function dispatchCallback(cfg: TelegramConfig, cq: any, fallbackCha
       }
       setConfirmPending(chatId, {
         action: 'volume-delete',
-        params: { accountId: serviceRef.accountId, volumeId },
+        params: { accountId: serviceRef.accountId, projectId: serviceRef.projectId, volumeId },
         expiresAt: Date.now() + 60_000,
       });
       await answerCbq(cfg, answerId, undefined, false, platform);
@@ -996,6 +1009,9 @@ async function executeServiceAction(
       if (Array.isArray(errors) && errors.length > 0) {
         return `❌ ${label} ناموفق: ${errors[0]?.message || 'خطای ریلوی'}`;
       }
+      // Resulting deployment status only Railway knows: mark stale and sync
+      // through the shared single-flight path (dedups vs web sweep/monitor).
+      markAccountStale(ref.accountId);
       await syncAccount(ref.accountId).catch(() => {});
       return `✅ ${label} انجام شد.`;
     } catch (e: any) {
@@ -1078,7 +1094,7 @@ async function executeConfirmed(
       });
       if (data?.errors?.length) return { text: `❌ ${data.errors[0]?.message}` };
       setViewProject(chatId, null);
-      await syncAccount(params.accountId).catch(() => {});
+      await patchMarkProjectDeleted(params.accountId, params.projectId);
       return { text: '🗑 پروژه حذف شد.', next: 'project-list' };
     }
 
@@ -1092,13 +1108,30 @@ async function executeConfirmed(
       });
       if (data?.errors?.length) return { text: `❌ ${data.errors[0]?.message}` };
       setViewService(chatId, null);
-      await syncAccount(params.accountId).catch(() => {});
+      await patchRemoveService({
+        accountId: params.accountId,
+        projectId: params.projectId,
+        serviceId: params.serviceId,
+        environmentId: params.environmentId || undefined,
+      });
       return { text: '🗑 سرویس حذف شد.', next: 'service-list' };
     }
 
     case 'domain-delete': {
       try {
-        await deleteDomain(params.accountId, params.id, (params.kind as 'service' | 'custom') || 'service');
+        await deleteDomain(
+          params.accountId,
+          params.id,
+          (params.kind as 'service' | 'custom') || 'service',
+          params.projectId && params.serviceId
+            ? {
+                accountId: params.accountId,
+                projectId: params.projectId,
+                serviceId: params.serviceId,
+                environmentId: params.environmentId || undefined,
+              }
+            : undefined
+        );
         return { text: '🗑 دامنه حذف شد.', next: 'service-domains' };
       } catch (e: any) {
         return { text: `❌ ${e.message}` };
@@ -1116,7 +1149,7 @@ async function executeConfirmed(
           },
           params.name
         );
-        await syncAccount(params.accountId).catch(() => {});
+        // No re-sync: the vars screen fetches live values on render.
         return { text: `🗑 متغیر «${params.name}» حذف شد.`, next: 'service-vars' };
       } catch (e: any) {
         return { text: `❌ ${e.message}` };
@@ -1125,7 +1158,7 @@ async function executeConfirmed(
 
     case 'volume-delete': {
       try {
-        await deleteVolume(params.accountId, params.volumeId);
+        await deleteVolume(params.accountId, params.volumeId, params.projectId || undefined);
         return { text: '🗑 ولوم حذف شد.', next: 'service-volumes' };
       } catch (e: any) {
         return { text: `❌ ${e.message}` };
@@ -1264,8 +1297,12 @@ async function handleAwaiting(
         return send(`🏷 تگ «${tag}» اضافه شد.`);
       }
       await send('در حال بررسی توکن…');
+      // Validate's payload already contains the synced projects — no second
+      // fan-out. Only retry once when that sync itself failed.
       const account = await addAccountFromToken(text);
-      await syncAccount(account.id).catch(() => {});
+      if (account.projectsSyncFailed) {
+        await syncAccount(account.id).catch(() => {});
+      }
       setSelectedAccount(chatId, account.id);
       await send(
         `✅ اکانت «${account.name}» اضافه شد.\n📂 ${account.projects?.length || 0} پروژه\n💳 ${Math.max(0, account.creditRemaining).toFixed(2)}$`
@@ -1344,7 +1381,7 @@ async function handleAwaiting(
       const accountId = payload.accountId;
       if (!accountId) return send('اکانتی انتخاب نشده است.');
       let yaml = text;
-      if (fileId) yaml = (await tgDownloadFileBuffer(botToken || '', fileId, platform)).toString('utf8');
+      if (fileId) yaml = (await tgDownloadFileBuffer(botToken || '', fileId, platform, 10 * 1024 * 1024)).toString('utf8');
       if (!yaml.trim()) return send('فایل یا متن YAML خالی است.');
       await send('⏳ در حال ایمپورت Compose…');
       const projectId = payload.projectId || targetProject(chatId, accountId, {}) || (await placeholderProject(accountId));
@@ -1360,7 +1397,7 @@ async function handleAwaiting(
       if (!accountId) return send('اکانتی انتخاب نشده است.');
       if (!fileId) return send('فایل سورس (.tar.gz، .tgz یا .zip) را به‌صورت Document ارسال کنید.');
       await send('⏳ دریافت سورس و آپلود روی ریلوی… (تا چند دقیقه)');
-      const downloaded = await tgDownloadFileBuffer(botToken || '', fileId, platform);
+      const downloaded = await tgDownloadFileBuffer(botToken || '', fileId, platform, MAX_ARCHIVE_BYTES);
 
       // The extension is often missing or mangled by the client, so the file's
       // own signature decides which archive it is: PK for zip, 1f 8b for gzip.
@@ -1380,9 +1417,17 @@ async function handleAwaiting(
       let envFromArchive: Record<string, string> = {};
       let dockerfileConfig: ReturnType<typeof parseDockerfile> | null = null;
       try {
-        envFromArchive = readEnvFromArchive(archive);
-        // Parse Dockerfile if present
-        dockerfileConfig = parseDockerfileFromArchive(archive);
+        // One streaming pass over the archive, materializing only the
+        // .env/Dockerfile entries (previously the whole tar was gunzipped
+        // and copied twice, once per parser).
+        const entries = await extractTarGz(archive, (name) =>
+          /(^|\/)\.env(\.example|\.sample)?$/.test(name) ||
+          name.toLowerCase() === 'dockerfile' ||
+          name.toLowerCase().endsWith('/dockerfile') ||
+          /dockerfile\.[a-z]+$/i.test(name)
+        );
+        envFromArchive = readEnvFromArchive(entries);
+        dockerfileConfig = parseDockerfileFromArchive(entries);
       } catch {
         // Best effort only — a malformed archive must not block the deploy.
       }
@@ -1419,10 +1464,13 @@ async function handleAwaiting(
           serviceId: result.serviceId,
           environmentId: findProject(accountId, projectId)?.defaultEnvironmentId,
         };
-        for (const [k, v] of Object.entries(envFromArchive)) {
-          await upsertVariable(ref, k, v).catch(() => {});
-        }
-        await send(`🔑 ${Object.keys(envFromArchive).length} متغیر از فایل .env خوانده شد.`);
+        const envEntries = Object.entries(envFromArchive);
+        const failedVars = await upsertVariables(ref, envEntries);
+        await send(
+          failedVars.length > 0
+            ? `🔑 ${envEntries.length - failedVars.length} از ${envEntries.length} متغیر .env ثبت شد؛ ناموفق: ${failedVars.join('، ')}`
+            : `🔑 ${envEntries.length} متغیر از فایل .env خوانده شد.`
+        );
       }
 
       await reportDeploy(chatId, accountId, projectId, result.serviceId || null, result.status, result.error, platform);
@@ -1439,7 +1487,7 @@ async function handleAwaiting(
       const name = payload.name || '';
       if (!ref.accountId || !ref.serviceId || !name) return send('اطلاعات ناقص است.');
       await upsertVariable(ref, name, text);
-      await syncAccount(ref.accountId).catch(() => {});
+      // No re-sync: the vars screen fetches live values on render.
       await send(`✅ متغیر «${name}» ذخیره شد.`);
       return render(cfg, chatId, null, 'service-vars', 0, platform);
     }
@@ -1465,6 +1513,16 @@ async function handleAwaiting(
         targetPort: Number(payload.port) || 3000,
       });
       if (data?.errors?.length) return send(`❌ ${data.errors[0]?.message}`);
+      const createdDomain = data?.data?.customDomainCreate;
+      if (createdDomain?.id) {
+        await patchAddServiceDomain(ref, {
+          id: createdDomain.id,
+          domain: createdDomain.domain || text,
+          targetPort: Number(payload.port) || 3000,
+          kind: 'custom',
+          environmentId: ref.environmentId,
+        });
+      }
       const records = data?.data?.customDomainCreate?.status?.dnsRecords || [];
       const dns = records.map((r: any) => `• ${r.type} ${r.name} → ${r.value}`).join('\n');
       await send(`✅ دامنهٔ «${text}» اضافه شد.${dns ? `\n\nرکوردهای DNS:\n${dns}` : ''}`);
@@ -1503,8 +1561,7 @@ async function handleAwaiting(
 }
 
 /** Parses Dockerfile from a source archive. */
-function parseDockerfileFromArchive(archive: Buffer): ReturnType<typeof parseDockerfile> | null {
-  const entries = extractTarGz(archive);
+function parseDockerfileFromArchive(entries: TarEntry[]): ReturnType<typeof parseDockerfile> | null {
   const dockerfileEntry = entries.find(e =>
     e.data &&
     (e.name.toLowerCase() === 'dockerfile' ||
@@ -1517,8 +1574,7 @@ function parseDockerfileFromArchive(archive: Buffer): ReturnType<typeof parseDoc
 }
 
 /** Build a minimal .env map from files inside a source archive. */
-function readEnvFromArchive(archive: Buffer): Record<string, string> {
-  const entries = extractTarGz(archive);
+function readEnvFromArchive(entries: TarEntry[]): Record<string, string> {
   // Prefer a real `.env` at the project root over a sample further down, the
   // same way the web client's picker does.
   const isEnv = (name: string) => /(^|\/)\.env(\.example|\.sample)?$/.test(name);
@@ -1602,7 +1658,52 @@ async function reportDeploy(
 
 /* ------------------------------------------------------------- polling */
 
-export async function runPollingLoop(initial: TelegramConfig, platform: 'telegram' | 'bale'): Promise<void> {
+/** Non-admin ⛔ replies are throttled per chat: a stranger spamming the bot
+ *  used to get an unbounded stream of replies (and burn Bot API quota).
+ *  One reply per 10 minutes per chat; bounded map, oldest evicted. Admin
+ *  flows never touch this. */
+const NON_ADMIN_REPLY_COOLDOWN_MS = 10 * 60_000;
+const MAX_NON_ADMIN_CHATS = 5000;
+const lastNonAdminReply = new Map<string, number>();
+
+export function shouldReplyToNonAdmin(
+  platform: string,
+  chatId: number,
+  now = Date.now()
+): boolean {
+  const key = `${platform}:${chatId}`;
+  const last = lastNonAdminReply.get(key);
+  if (last !== undefined && now - last < NON_ADMIN_REPLY_COOLDOWN_MS) return false;
+  lastNonAdminReply.delete(key);
+  lastNonAdminReply.set(key, now);
+  while (lastNonAdminReply.size > MAX_NON_ADMIN_CHATS) {
+    const oldest = lastNonAdminReply.keys().next().value;
+    if (oldest === undefined) break;
+    lastNonAdminReply.delete(oldest);
+  }
+  return true;
+}
+
+function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve();
+    const timer = setTimeout(resolve, ms);
+    signal?.addEventListener(
+      'abort',
+      () => {
+        clearTimeout(timer);
+        resolve();
+      },
+      { once: true }
+    );
+  });
+}
+
+export async function runPollingLoop(
+  initial: TelegramConfig,
+  platform: 'telegram' | 'bale',
+  signal?: AbortSignal
+): Promise<void> {
   const { getPollLoopGeneration } = await import('./index');
   const startGeneration = getPollLoopGeneration();
   let offset = platform === 'bale' ? (initial.baleLastUpdateOffset || 0) : (initial.telegramLastUpdateOffset || 0);
@@ -1611,7 +1712,7 @@ export async function runPollingLoop(initial: TelegramConfig, platform: 'telegra
   const offsetField = platform === 'bale' ? 'baleLastUpdateOffset' : 'telegramLastUpdateOffset';
 
   while (true) {
-    if (getPollLoopGeneration() !== startGeneration) {
+    if (signal?.aborted || getPollLoopGeneration() !== startGeneration) {
       console.log(`[bot:${platform}] stopping old polling loop (generation changed)`);
       break;
     }
@@ -1621,12 +1722,12 @@ export async function runPollingLoop(initial: TelegramConfig, platform: 'telegra
     const platformEnabled = platform === 'bale' ? cfg?.baleEnabled : cfg?.telegramEnabled;
 
     if (!cfg || !botToken || !chatId || cfg.botEnabled === false || platformEnabled === false) {
-      await new Promise((r) => setTimeout(r, 15_000));
+      await abortableSleep(15_000, signal);
       continue;
     }
 
     try {
-      const updates = await tgGetUpdates(botToken, offset, 25, platform);
+      const updates = await tgGetUpdates(botToken, offset, 25, platform, signal);
 
       for (const update of updates) {
         offset = Math.max(offset, update.update_id + 1);
@@ -1635,12 +1736,20 @@ export async function runPollingLoop(initial: TelegramConfig, platform: 'telegra
         if (!updateChatId) continue;
 
         if (!isAllowed(updateChatId, cfg)) {
-          if (update.message) {
+          if (update.message && shouldReplyToNonAdmin(platform, updateChatId)) {
             await tgSendMessage(botToken, String(updateChatId), '⛔ دسترسی ندارید.', platform).catch(() => {});
           }
           continue;
         }
 
+        // Dispatch stays strictly sequential (Phase 5 evaluated background
+        // deploy-waits and rejected them): a deploy's completion path
+        // mutates session view state and renders a screen, the awaiting
+        // state machine assumes one flow at a time per chat, and the offset
+        // is persisted per batch — backgrounding would change message
+        // ordering, yank the user to the service screen after they navigated
+        // elsewhere, and turn crash-redelivery (at-least-once) into lost
+        // completions. A long deploy therefore still blocks later updates.
         try {
           if (update.callback_query) await dispatchCallback(cfg, update.callback_query, updateChatId, platform);
           else if (update.message) await dispatchText(cfg, update.message, updateChatId, platform);
@@ -1650,26 +1759,31 @@ export async function runPollingLoop(initial: TelegramConfig, platform: 'telegra
       }
 
       // Persist the offset once per batch (not per update).
+      // readBotSettings hits the Phase 1 in-memory state cache (no disk
+      // read/parse per long-poll iteration), and the offset-only write
+      // below does not bump state updatedAt.
       if (updates.length > 0) {
         const current = readBotSettings();
         if (current) {
-          const { writeBotSettings } = await import('../stateStore');
           const updated = { ...current };
           if (platform === 'bale') {
             updated.baleLastUpdateOffset = offset;
           } else {
             updated.telegramLastUpdateOffset = offset;
           }
-          writeBotSettings(updated);
+          // Offset-only save: must not bump state updatedAt, or every chat
+          // message would make open browsers re-pull the full state.
+          writeBotSettings(updated, { bumpUpdatedAt: false });
         }
       }
     } catch (err: any) {
+      if (signal?.aborted) break;
       if (err?.code === 429) {
-        await new Promise((r) => setTimeout(r, Number(err.retry_after || 3) * 1000));
+        await abortableSleep(Number(err.retry_after || 3) * 1000, signal);
         continue;
       }
       console.error(`[bot:${platform}] polling error:`, err?.message || err);
-      await new Promise((r) => setTimeout(r, 5000));
+      await abortableSleep(5000, signal);
     }
   }
 }

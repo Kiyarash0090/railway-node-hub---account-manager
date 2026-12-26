@@ -311,6 +311,107 @@
   transform: scale(0.97);
 }
 
+/* Enter/exit pairs replacing the old motion (framer) animations 1:1 —
+   same offsets, durations and easing as the motion props they replace.
+   Exit classes are applied by useDelayedUnmount while unmount is deferred. */
+
+@keyframes authCardIn {
+  0% { opacity: 0; transform: translate3d(0, 12px, 0) scale(0.98); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+.auth-card-anim {
+  animation: authCardIn 0.24s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes fadeOut {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+.fade-in-anim { animation: fadeIn 0.14s ease forwards; }
+.fade-out-anim { animation: fadeOut 0.14s ease forwards; }
+
+@keyframes dropdownSlideOut {
+  0% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  100% { opacity: 0; transform: translate3d(0, -4px, 0) scale(0.98); }
+}
+.dropdown-exit-anim {
+  animation: dropdownSlideOut 0.16s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+
+@keyframes bannerIn {
+  0% { opacity: 0; transform: translate3d(0, -8px, 0) scale(0.98); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes bannerOut {
+  0% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  100% { opacity: 0; transform: translate3d(0, -6px, 0) scale(0.98); }
+}
+.banner-anim {
+  animation: bannerIn 0.18s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+.banner-exit-anim {
+  animation: bannerOut 0.18s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+
+@keyframes formCardIn {
+  0% { opacity: 0; transform: translate3d(0, -8px, 0) scale(0.99); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes formCardOut {
+  0% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  100% { opacity: 0; transform: translate3d(0, -6px, 0) scale(0.99); }
+}
+.form-card-anim {
+  animation: formCardIn 0.2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+.form-card-exit-anim {
+  animation: formCardOut 0.2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+
+@keyframes viewSwapIn {
+  0% { opacity: 0; transform: translate3d(0, 6px, 0); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+@keyframes viewSwapOut {
+  0% { opacity: 1; transform: translate3d(0, 0, 0); }
+  100% { opacity: 0; transform: translate3d(0, -4px, 0); }
+}
+.view-swap-anim {
+  animation: viewSwapIn 0.16s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+.view-swap-exit-anim {
+  animation: viewSwapOut 0.16s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+/* Height drawer (region picker): grid-rows 0fr<->1fr replaces motion's
+   height: 0<->auto; the inner wrapper must be overflow-hidden + min-h-0. */
+.drawer-grid {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.drawer-grid-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.drawer-grid > * {
+  overflow: hidden;
+  min-height: 0;
+}
+
 /* Reduced motion preference respect */
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after {
