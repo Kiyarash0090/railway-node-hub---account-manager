@@ -19,8 +19,8 @@ import {
 } from './config.ts';
 import { botApi, botErrorFa, downloadBotFile, sendDocument } from './botapi.ts';
 import {
-  handleBotUpdate, ensureBaleWebhook, deleteBaleWebhook,
-  handleBaleWebhookUpdate, resetBaleUpdateClaim, type BotDeps,
+  handleBotUpdate, ensureBaleWebhook, deleteBaleWebhook, drainBalePending,
+  handleBaleWebhookUpdate, resetBaleUpdateClaim, pruneBaleSeen, type BotDeps,
 } from './bot.ts';
 import { runMonitor, drainNotificationQueue } from './monitor.ts';
 import { forwardSourceUpload, UploadError } from './sourceUpload.ts';
@@ -841,7 +841,10 @@ async function handleBaleWebhook(
   const update = await readJson(req).catch(() => null);
   if (update) {
     // Ack fast; dedup claim + command routing run in waitUntil.
+    const updateId = Number(update?.update_id) || 0;
     ctx.waitUntil(handleBaleWebhookUpdate(env, cfg, update, botDeps(env))
+      .then((processed) => console.log('bale webhook update',
+        JSON.stringify({ updateId, processed })))
       .catch((e) => console.error('bale webhook failed',
         e instanceof Error ? e.message : String(e))));
   }
@@ -952,7 +955,7 @@ export default {
     if (!path.startsWith('/api/')) return env.ASSETS.fetch(req);
     try {
       if (path === '/api/health') {
-        return json({ ok: true, version: 'v13-bale-webhook', configured: configured(env) });
+        return json({ ok: true, version: 'v14-bale-webhook-fix', configured: configured(env) });
       }
       if (!configured(env)) return err('سرور هنوز کامل پیکربندی نشده است (سکرت‌ها تنظیم نشده‌اند)', 503);
 
@@ -1085,7 +1088,7 @@ export default {
   //   sync batch      5 accounts ≈ 30
   //   monitor eval    ~4 D1 (accounts+cache+state reads, 1 write batch)
   //   notification    drain ≤4 sends
-  //   bale webhook    self-heal check at most every 30min (1-3 calls);
+  //   bale webhook    self-heal check at most every 5min (1-3 calls);
   //                   replies are webhook-driven (separate execution)
   //   auto-stop       ≤3 stops, only behind its gate
   // Worst case ≈ 41. Both bots are webhook-driven now.
@@ -1114,7 +1117,9 @@ export default {
         return null;
       });
       if (monitor?.evaluated) {
-        cfg.cfMonitorLastEvalAt = Date.now();
+        const fresh = await getBotConfig(env).catch(() => cfg);
+        fresh.cfMonitorLastEvalAt = Date.now();
+        Object.assign(cfg, fresh);
         await saveBotConfig(env, cfg).catch(() => undefined);
         console.log('cron monitor', JSON.stringify({
           alerts: monitor.alerts, queued: monitor.queued,
@@ -1126,19 +1131,18 @@ export default {
       if (drained.sent || drained.failed) {
         console.log('cron notifications', JSON.stringify(drained));
       }
-      if (cfg.cfBaleEnabled && cfg.baleBotToken && cfg.cfPanelOrigin) {
-        // Migration + self-heal: an already-enabled Bale bot gets its
-        // webhook registered here (secret still empty after v13), and
-        // a missing webhook is re-registered. Never getUpdates while
-        // a webhook is (or should be) set.
-        const bale = await ensureBaleWebhook(env, cfg, cfg.cfPanelOrigin,
-          { counter }).catch((e) => ({
-            ok: false, registered: false, error: String(e),
+      await pruneBaleSeen(env);
+      const baleCfg = await getBotConfig(env).catch(() => cfg);
+      if (baleCfg.cfBaleEnabled && baleCfg.baleBotToken && baleCfg.cfPanelOrigin) {
+        // Webhook is the instant path; the cron drains any queue Bale
+        // failed to deliver (see drainBalePending) and self-heals the
+        // webhook registration.
+        const bale = await drainBalePending(env, baleCfg,
+          baleCfg.cfPanelOrigin, botDeps(env)).catch((e) => ({
+            pending: 0, processed: 0, error: String(e),
           }));
-        if (bale.registered || bale.error) {
-          console.log('cron bale webhook', JSON.stringify({
-            ok: bale.ok, registered: bale.registered, error: bale.error,
-          }));
+        if (bale.pending || bale.error) {
+          console.log('cron bale drain', JSON.stringify(bale));
         }
       }
     })().catch((e) =>

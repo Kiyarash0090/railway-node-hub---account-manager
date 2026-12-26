@@ -48,6 +48,9 @@ export interface BotConfig {
   cfBaleWebhookSecret: string;
   cfBaleWebhookCheckedAt: number;
   cfBaleWebhookOk: boolean;
+  cfBaleWebhookPending: number;
+  cfBaleWebhookLastError: string;
+  cfBaleLastUpdateAt: number;
   cfPanelOrigin: string;
   cfBaleOffset: number;
   cfBaleEnabledAt: number;
@@ -70,7 +73,9 @@ export const BOT_CONFIG_DEFAULTS: BotConfig = {
   cfMonitorEnabled: true,
   cfAutoStopEnabled: false,
   cfWebhookSecret: '', cfBaleWebhookSecret: '',
-  cfBaleWebhookCheckedAt: 0, cfBaleWebhookOk: false, cfPanelOrigin: '',
+  cfBaleWebhookCheckedAt: 0, cfBaleWebhookOk: false,
+  cfBaleWebhookPending: 0, cfBaleWebhookLastError: '', cfBaleLastUpdateAt: 0,
+  cfPanelOrigin: '',
   cfBaleOffset: 0, cfBaleEnabledAt: 0,
   cfMonitorLastEvalAt: 0,
 };
@@ -132,7 +137,9 @@ export function maskedBotConfig(cfg: BotConfig) {
  *  the backup) but never the CF webhook secret or live CF gates. */
 export function backupBotConfig(cfg: BotConfig): Record<string, unknown> {
   const { cfWebhookSecret: _s, cfBaleWebhookSecret: _bs,
-    cfBaleWebhookCheckedAt: _bc, cfBaleWebhookOk: _bo, cfPanelOrigin: _po,
+    cfBaleWebhookCheckedAt: _bc, cfBaleWebhookOk: _bo,
+    cfBaleWebhookPending: _bp, cfBaleWebhookLastError: _ble,
+    cfBaleLastUpdateAt: _blu, cfPanelOrigin: _po,
     cfTelegramEnabled: _t, cfBaleEnabled: _b,
     cfAutoStopEnabled: _a, cfBaleOffset: _o, cfBaleEnabledAt: _e,
     cfMonitorLastEvalAt: _m, ...rest } = cfg;
@@ -152,6 +159,9 @@ export function restoredBotConfig(input: Record<string, unknown>): BotConfig {
     cfBaleWebhookSecret: '',
     cfBaleWebhookCheckedAt: 0,
     cfBaleWebhookOk: false,
+    cfBaleWebhookPending: 0,
+    cfBaleWebhookLastError: '',
+    cfBaleLastUpdateAt: 0,
     cfPanelOrigin: '',
     cfBaleOffset: 0,
     cfBaleEnabledAt: 0,

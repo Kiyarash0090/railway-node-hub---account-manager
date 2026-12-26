@@ -1149,20 +1149,41 @@ export async function ensureBaleWebhook(
   const now = Date.now();
   const checkedAgo = now - (cfg.cfBaleWebhookCheckedAt || 0);
   if (!force && cfg.cfBaleWebhookSecret && cfg.cfPanelOrigin === panelOrigin
-      && checkedAgo < (cfg.cfBaleWebhookOk ? 30 * 60_000 : 5 * 60_000)) {
+      && checkedAgo < 5 * 60_000) {
     return { ok: cfg.cfBaleWebhookOk, registered: false, skipped: true };
   }
-  if (!cfg.cfBaleWebhookSecret) cfg.cfBaleWebhookSecret = newWebhookSecret();
+  const secretIsNew = !cfg.cfBaleWebhookSecret;
+  if (secretIsNew) cfg.cfBaleWebhookSecret = newWebhookSecret();
   cfg.cfPanelOrigin = panelOrigin;
   const url = baleWebhookUrl(panelOrigin, cfg.cfBaleWebhookSecret);
   const opts = { fetchFn: deps.fetchFn, counter: deps.counter };
   try {
+    // Persist the secret BEFORE setWebhook: Bale can deliver a queued
+    // update within a second of registration, and a handler that does
+    // not know the secret yet answers 401 — after which Bale may stop
+    // delivering altogether (observed live 2026-12-26).
+    if (secretIsNew) await saveBotConfig(env, cfg);
     let info: any = null;
     try {
       info = await botApi<any>('bale', cfg.baleBotToken, 'getWebhookInfo', {}, opts);
     } catch { /* fall through and (re)register */ }
+    const pending = typeof info?.pending_update_count === 'number'
+      ? info.pending_update_count : 0;
+    const lastError = typeof info?.last_error_message === 'string'
+      ? info.last_error_message : '';
     let registered = false;
-    if (info?.url !== url) {
+    // Re-register when the URL is wrong/missing, and also when Bale
+    // reports a delivery error or a stuck pending queue even though
+    // the URL matches: a fresh setWebhook flushes delivery again.
+    if (info?.url !== url || lastError || pending > 0) {
+      // A stuck pending queue / delivery error means Bale's delivery
+      // state is wedged (observed live: one 401 at first registration,
+      // then deliveries minutes apart with pending growing). A plain
+      // setWebhook to the same URL does not reset it; delete first.
+      if (info?.url === url && (lastError || pending > 0)) {
+        await botApi('bale', cfg.baleBotToken, 'deleteWebhook', {}, opts)
+          .catch(() => undefined);
+      }
       // Only `url` is documented for Bale setWebhook; send nothing else.
       await botApi('bale', cfg.baleBotToken, 'setWebhook', { url }, opts);
       registered = true;
@@ -1174,18 +1195,83 @@ export async function ensureBaleWebhook(
     }
     cfg.cfBaleWebhookCheckedAt = now;
     cfg.cfBaleWebhookOk = true;
+    cfg.cfBaleWebhookPending = typeof info?.pending_update_count === 'number'
+      ? info.pending_update_count : 0;
+    cfg.cfBaleWebhookLastError = typeof info?.last_error_message === 'string'
+      ? info.last_error_message.slice(0, 200) : '';
     await saveBotConfig(env, cfg);
     return {
       ok: true, registered,
-      pendingUpdateCount: typeof info?.pending_update_count === 'number'
-        ? info.pending_update_count : undefined,
+      pendingUpdateCount: cfg.cfBaleWebhookPending,
     };
   } catch (e) {
     cfg.cfBaleWebhookCheckedAt = now;
     cfg.cfBaleWebhookOk = false;
+    cfg.cfBaleWebhookLastError = botErrorFa(e, 'bale');
     await saveBotConfig(env, cfg).catch(() => undefined);
     return { ok: false, registered: false, error: botErrorFa(e, 'bale') };
   }
+}
+
+/** Hybrid delivery safety net, run from the minute cron.
+ *  Bale's webhook delivery can wedge (observed live 2026-12-26: after
+ *  one 401 at first registration, deliveries arrived minutes apart
+ *  while pending_update_count kept growing, and delete+setWebhook did
+ *  not flush it). So: check getWebhookInfo every cron; when updates
+ *  are pending, briefly delete the webhook, drain the queue with
+ *  getUpdates (dedup makes redelivery harmless), process them, and
+ *  re-register the webhook. Webhook stays the instant path; this
+ *  bounds worst-case reply delay to ~1 minute. */
+export async function drainBalePending(
+  env: ConfigEnv, cfg: BotConfig, origin: string,
+  deps: BotDeps,
+): Promise<{ pending: number; processed: number; error?: string }> {
+  const opts = { fetchFn: deps.fetchFn, counter: deps.counter };
+  const ensured = await ensureBaleWebhook(env, cfg, origin, deps);
+  if (!ensured.ok) return { pending: 0, processed: 0, error: ensured.error };
+  // ensure() skips its check for 5min when healthy; pending state can
+  // wedge inside that window, so always ask Bale directly here.
+  let info: any = null;
+  try {
+    info = await botApi<any>('bale', cfg.baleBotToken, 'getWebhookInfo', {}, opts);
+  } catch (e) {
+    return { pending: 0, processed: 0, error: botErrorFa(e, 'bale') };
+  }
+  const pending = typeof info?.pending_update_count === 'number'
+    ? info.pending_update_count : 0;
+  cfg.cfBaleWebhookPending = pending;
+  cfg.cfBaleWebhookLastError = typeof info?.last_error_message === 'string'
+    ? info.last_error_message.slice(0, 200) : '';
+  if (!pending) {
+    await saveBotConfig(env, cfg).catch(() => undefined);
+    return { pending: 0, processed: 0 };
+  }
+  const url = baleWebhookUrl(origin || cfg.cfPanelOrigin, cfg.cfBaleWebhookSecret);
+  let processed = 0;
+  try {
+    await botApi('bale', cfg.baleBotToken, 'deleteWebhook', {}, opts)
+      .catch(() => undefined);
+    const updates = await botApi<any[]>('bale', cfg.baleBotToken,
+      'getUpdates', { limit: 100, timeout: 0 }, opts).catch(() => []);
+    const list = Array.isArray(updates) ? updates.slice(0, 5) : [];
+    let maxId = 0;
+    for (const u of list) {
+      maxId = Math.max(maxId, Number(u?.update_id) || 0);
+      if (await handleBaleWebhookUpdate(env, cfg, u, deps)) processed++;
+    }
+    if (maxId) {
+      // Confirm consumption so Bale drops them from the queue.
+      await botApi('bale', cfg.baleBotToken, 'getUpdates',
+        { offset: maxId + 1, limit: 1, timeout: 0 }, opts).catch(() => undefined);
+    }
+  } finally {
+    await botApi('bale', cfg.baleBotToken, 'setWebhook', { url }, opts)
+      .catch(() => undefined);
+    cfg.cfBaleWebhookCheckedAt = Date.now();
+    cfg.cfBaleWebhookPending = Math.max(0, pending - processed);
+    await saveBotConfig(env, cfg).catch(() => undefined);
+  }
+  return { pending, processed };
 }
 
 /** Best-effort webhook removal (disable / token change / restore). */
@@ -1201,28 +1287,41 @@ export async function deleteBaleWebhook(
 }
 
 const BALE_CLAIM_KEY = 'bale_last_update_id';
+const BALE_SEEN_PREFIX = 'bale_seen:';
 
-/** Atomically claim a Bale update_id so a webhook retry (or a
- *  duplicate delivery) is processed once. The claim row is seeded
- *  from the legacy polling offset on first use. */
+/** Claim one Bale update_id exactly once. Per-update seen rows (not a
+ *  monotonic high-water mark) so a retry is dropped but a later
+ *  update is never rejected just because its id is not greater than
+ *  a previously seen one. Seen rows are pruned by the cron. */
 export async function claimBaleUpdate(
   env: ConfigEnv, cfg: BotConfig, updateId: number,
 ): Promise<boolean> {
   if (!updateId) return true;
   const ts = new Date().toISOString();
-  await env.DB.prepare(
-    'INSERT OR IGNORE INTO settings (key, value, updated_at) VALUES (?, ?, ?)',
-  ).bind(BALE_CLAIM_KEY, String(cfg.cfBaleOffset || 0), ts).run();
   const res = await env.DB.prepare(
-    'UPDATE settings SET value = ?, updated_at = ? WHERE key = ? ' +
-    'AND CAST(value AS INTEGER) < ?',
-  ).bind(String(updateId), ts, BALE_CLAIM_KEY, updateId).run();
-  return Boolean(res.meta?.changes);
+    'INSERT OR IGNORE INTO settings (key, value, updated_at) VALUES (?, ?, ?)',
+  ).bind(`${BALE_SEEN_PREFIX}${updateId}`, '1', ts).run();
+  if (!res.meta?.changes) return false;
+  await env.DB.prepare(
+    'INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ' +
+    'ON CONFLICT(key) DO UPDATE SET value = excluded.value, ' +
+    'updated_at = excluded.updated_at',
+  ).bind(BALE_CLAIM_KEY, String(updateId), ts).run().catch(() => undefined);
+  return true;
 }
 
 export async function resetBaleUpdateClaim(env: ConfigEnv): Promise<void> {
-  await env.DB.prepare('DELETE FROM settings WHERE key = ?')
-    .bind(BALE_CLAIM_KEY).run().catch(() => undefined);
+  await env.DB.prepare(
+    "DELETE FROM settings WHERE key = ? OR key LIKE 'bale_seen:%'",
+  ).bind(BALE_CLAIM_KEY).run().catch(() => undefined);
+}
+
+/** Drop seen-update rows older than two days (cron housekeeping). */
+export async function pruneBaleSeen(env: ConfigEnv): Promise<void> {
+  const cutoff = new Date(Date.now() - 2 * 24 * 3600_000).toISOString();
+  await env.DB.prepare(
+    "DELETE FROM settings WHERE key LIKE 'bale_seen:%' AND updated_at < ?",
+  ).bind(cutoff).run().catch(() => undefined);
 }
 
 /** One Bale webhook delivery: dedup, skip pre-enable backlog, then
