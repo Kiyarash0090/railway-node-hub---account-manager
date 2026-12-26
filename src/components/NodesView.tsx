@@ -251,7 +251,7 @@ interface ServiceCardProps {
   accountColor?: string;
   deployState: ServiceDeployState | DeployJobState | null;
   confirmDelete: boolean;
-  buildLogEntry?: { loading?: boolean; text?: string; error?: string };
+  buildLogEntry?: { loading?: boolean; text?: string; error?: string; deploymentId?: string };
   handlers: ServiceCardHandlers;
 }
 
@@ -582,8 +582,19 @@ const ServiceCard = React.memo<ServiceCardProps>(
                       this session did not start has no stored log, so it
                       is fetched the first time the details are opened. */}
                   {(() => {
-                    const stored = (effective as ServiceDeployState).buildLogs;
-                    const fetched = buildLogEntry;
+                    // Logs belong to one deployment: a stored/fetched log
+                    // from a previous deployment must never mask the new
+                    // deployment's own error.
+                    const stored =
+                      !(effective as ServiceDeployState).deploymentId ||
+                      !srv.latestDeploymentId ||
+                      (effective as ServiceDeployState).deploymentId === srv.latestDeploymentId
+                        ? (effective as ServiceDeployState).buildLogs
+                        : undefined;
+                    const fetched =
+                      buildLogEntry?.deploymentId === srv.latestDeploymentId
+                        ? buildLogEntry
+                        : undefined;
                     const logs = stored || fetched?.text;
                     if (!isRunning && !logs) {
                       return (
@@ -774,7 +785,6 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy, embedded = f
     sendCustomAlert,
     updateAccount,
     syncAccountProjects,
-    isSyncingProjects,
     deleteProject,
     deployJob,
     serviceDeployStates,
@@ -789,19 +799,28 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy, embedded = f
   const [cardActionToast, setCardActionToast] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
   // Two-click confirm — delete now removes the service on Railway for real.
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  // «همگام‌سازی پروژه‌ها» cooldown: pressable once every 5s, independent of
+  // other accounts' syncs (the global spinner no longer locks this button).
+  const [syncCooldown, setSyncCooldown] = useState(0);
+  const [localSyncCount, setLocalSyncCount] = useState(0);
+  useEffect(() => {
+    if (syncCooldown <= 0) return;
+    const t = window.setTimeout(() => setSyncCooldown((c) => Math.max(0, c - 1)), 1000);
+    return () => window.clearTimeout(t);
+  }, [syncCooldown]);
 
   // Build log pulled onto a failed service's card (keyed by service id).
   // Capped: only the most recently fetched few are kept, so expanding many
   // failed cards over a long session cannot grow this without bound. The
   // visible (most recent) entries are always retained.
   const [cardBuildLogs, setCardBuildLogsState] = useState<
-    Record<string, { loading?: boolean; text?: string; error?: string }>
+    Record<string, { loading?: boolean; text?: string; error?: string; deploymentId?: string }>
   >({});
   const setCardBuildLogs = useCallback(
     (
       updater: (
-        prev: Record<string, { loading?: boolean; text?: string; error?: string }>
-      ) => Record<string, { loading?: boolean; text?: string; error?: string }>
+        prev: Record<string, { loading?: boolean; text?: string; error?: string; deploymentId?: string }>
+      ) => Record<string, { loading?: boolean; text?: string; error?: string; deploymentId?: string }>
     ) => {
       setCardBuildLogsState((prev) => {
         const next = updater(prev);
@@ -1119,6 +1138,11 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy, embedded = f
   const [isLoadingLogs, setIsLoadingLogs] = useState(false);
   const [logsError, setLogsError] = useState<string | null>(null);
   const logsScrollRef = useRef<HTMLDivElement>(null);
+  const logsNearBottomRef = useRef(true);
+  const logsLoadingRef = useRef(false);
+  const logsDeploymentIdRef = useRef<string | null>(null);
+  const allServicesRef = useRef(allServices);
+  allServicesRef.current = allServices;
 
   // 6. Project Volumes Modal State (list + volumeDelete)
   const [volumeProjectId, setVolumeProjectId] = useState<string | null>(null);
@@ -1135,9 +1159,8 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy, embedded = f
   useBackHandler(Boolean(selectedEnvService), () => setSelectedEnvService(null));
   useBackHandler(Boolean(selectedDomainService), () => setSelectedDomainService(null));
   useBackHandler(Boolean(selectedBuildConfigService), () => setSelectedBuildConfigService(null));
-  useBackHandler(Boolean(selectedVolumeService), () => setSelectedVolumeService(null));
+  useBackHandler(Boolean(selectedVolumeService), () => { setSelectedVolumeService(null); setVolumeProjectId(null); });
   useBackHandler(Boolean(selectedLogService), () => setSelectedLogService(null));
-  useBackHandler(Boolean(volumeProjectId), () => setVolumeProjectId(null));
   useBackHandler(Boolean(confirmDeleteId), () => setConfirmDeleteId(null));
 
   // Target Account & Project
@@ -1496,24 +1519,36 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy, embedded = f
   const accountForService = (service: RailwayService) =>
     accounts.find((a) => a.id === service.accountId) || targetAccount;
 
-  /** Pulls real build/run logs for a service's latest deployment. */
-  const loadDeployLogs = async (service: RailwayService) => {
+  /** Pulls real build/run logs for a service's latest deployment.
+   *  Silent refreshes (the 5s modal poll) keep the current lines on screen
+   *  and never wipe them on a transient error; a changed deployment id
+   *  always resets, so a new deploy's error replaces the previous one. */
+  const loadDeployLogs = async (
+    service: RailwayService,
+    opts: { silent?: boolean } = {}
+  ) => {
+    if (logsLoadingRef.current) return;
+    const depChanged = logsDeploymentIdRef.current !== (service.latestDeploymentId || null);
+    const silent = !!opts.silent && !depChanged;
     const acc = accountForService(service);
-    if (!acc?.token) {
-      setDeployLogs([]);
-      setLogsError('توکن ریلوی برای اکانت این سرویس ثبت نشده است.');
-      setIsLoadingLogs(false);
+    if (!acc?.token || !service.latestDeploymentId) {
+      if (!silent) {
+        setDeployLogs([]);
+        setLogsError(
+          !acc?.token
+            ? 'توکن ریلوی برای اکانت این سرویس ثبت نشده است.'
+            : 'هنوز استقراری برای این سرویس روی ریلوی ثبت نشده است.'
+        );
+        setIsLoadingLogs(false);
+      }
       return;
     }
-    if (!service.latestDeploymentId) {
-      setDeployLogs([]);
-      setLogsError('هنوز استقراری برای این سرویس روی ریلوی ثبت نشده است.');
-      setIsLoadingLogs(false);
-      return;
+    logsLoadingRef.current = true;
+    logsDeploymentIdRef.current = service.latestDeploymentId;
+    if (!silent) {
+      setIsLoadingLogs(true);
+      setLogsError(null);
     }
-
-    setIsLoadingLogs(true);
-    setLogsError(null);
     try {
       const res = await getRailwayDeploymentLogs({
         token: acc.token,
@@ -1523,13 +1558,12 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy, embedded = f
       const err = extractApiError(res, '');
       if (err) throw new Error(err);
       const list = res?.data?.deploymentLogs;
-
       if (Array.isArray(list) && list.length > 0) {
         setLogSource('runtime');
         setDeployLogs(list);
+        setLogsError(null);
         return;
       }
-
       // A deployment that failed during the build never ran, so its runtime
       // log is empty — the reason only exists in buildLogs.
       const buildRes = await getRailwayBuildLogs({
@@ -1540,7 +1574,6 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy, embedded = f
       const buildErr = extractApiError(buildRes, '');
       if (buildErr) throw new Error(buildErr);
       const buildList = buildRes?.data?.buildLogs;
-
       if (Array.isArray(buildList) && buildList.length > 0) {
         setLogSource('build');
         setDeployLogs(buildList);
@@ -1548,11 +1581,15 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy, embedded = f
         setLogSource('runtime');
         setDeployLogs([]);
       }
+      setLogsError(null);
     } catch (e: any) {
-      setDeployLogs([]);
-      setLogsError(e.message || 'دریافت لاگ از ریلوی ناموفق بود.');
+      if (!silent) {
+        setDeployLogs([]);
+        setLogsError(e.message || 'دریافت لاگ از ریلوی ناموفق بود.');
+      }
     } finally {
-      setIsLoadingLogs(false);
+      logsLoadingRef.current = false;
+      if (!silent) setIsLoadingLogs(false);
     }
   };
 
@@ -1560,8 +1597,31 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy, embedded = f
     setSelectedLogService(service);
     setDeployLogs([]);
     setLogsError(null);
+    logsNearBottomRef.current = true;
+    logsDeploymentIdRef.current = null;
     await loadDeployLogs(service);
   };
+
+  // While the deploy-logs modal is open, refresh every 5s (visible tab
+  // only). The service is re-resolved from live state each tick, so a new
+  // deployment created while the modal is open is picked up — its logs
+  // replace the previous deployment's instead of going stale.
+  const selectedLogServiceId = selectedLogService?.id;
+  useEffect(() => {
+    if (!selectedLogServiceId) return;
+    const tick = () => {
+      if (document.visibilityState !== 'visible') return;
+      const fresh =
+        allServicesRef.current.find((srv) => srv.id === selectedLogServiceId) ||
+        selectedLogService;
+      if (fresh) void loadDeployLogs(fresh, { silent: true });
+    };
+    const iv = window.setInterval(tick, 5000);
+    return () => window.clearInterval(iv);
+    // loadDeployLogs reads refs/state setters only; re-arming per render
+    // would reset the 5s cadence.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedLogServiceId]);
 
   /** Fetches the build log of a failed deployment onto the service's card, so
    *  it is readable without opening the logs modal.
@@ -1577,7 +1637,11 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy, embedded = f
           ...prev,
           [service.id]: {
             loading: false,
-            text: prev[service.id]?.text,
+            deploymentId: service.latestDeploymentId,
+            text:
+              prev[service.id]?.deploymentId === service.latestDeploymentId
+                ? prev[service.id]?.text
+                : undefined,
             error: !acc?.token
               ? 'توکن ریلوی برای اکانت این سرویس در دسترس نیست.'
               : 'این سرویس هنوز استقراری روی ریلوی ندارد.',
@@ -1585,9 +1649,19 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy, embedded = f
         }));
         return;
       }
-      if (cardBuildLogs[service.id]?.loading) return;
+      if (cardBuildLogs[service.id]?.loading && cardBuildLogs[service.id]?.deploymentId === service.latestDeploymentId) return;
 
-      setCardBuildLogs((prev) => ({ ...prev, [service.id]: { loading: true, text: prev[service.id]?.text } }));
+      setCardBuildLogs((prev) => ({
+        ...prev,
+        [service.id]: {
+          loading: true,
+          deploymentId: service.latestDeploymentId,
+          text:
+            prev[service.id]?.deploymentId === service.latestDeploymentId
+              ? prev[service.id]?.text
+              : undefined,
+        },
+      }));
       try {
         const res = await getRailwayBuildLogs({
           token: acc.token,
@@ -1616,18 +1690,19 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy, embedded = f
               ? undefined
               : 'لاگ بیلدی برای این استقرار ثبت نشده است.';
 
-        setCardBuildLogs((prev) => ({ ...prev, [service.id]: { loading: false, text, error } }));
+        setCardBuildLogs((prev) => ({ ...prev, [service.id]: { loading: false, text, error, deploymentId: service.latestDeploymentId } }));
       } catch (e: any) {
         setCardBuildLogs((prev) => ({
           ...prev,
-          [service.id]: { loading: false, text: '', error: e?.message || 'دریافت لاگ ناموفق بود.' },
+          [service.id]: { loading: false, text: '', error: e?.message || 'دریافت لاگ ناموفق بود.', deploymentId: service.latestDeploymentId },
         }));
       }
   };
 
-  // Keep the newest log line in view once a fetch lands.
+  // Keep the newest log line in view only if the reader is already at the
+  // bottom — the 5s refresh must not yank the scroll away mid-read.
   useEffect(() => {
-    if (isLoadingLogs) return;
+    if (isLoadingLogs || !logsNearBottomRef.current) return;
     logsScrollRef.current?.scrollTo({ top: logsScrollRef.current.scrollHeight });
   }, [deployLogs, isLoadingLogs]);
 
@@ -1950,7 +2025,11 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy, embedded = f
     });
 
     setIsCreatingVolume(false);
-    setSelectedVolumeService(null);
+    flashCardToast('ok', 'دیسک پایدار Volume ساخته شد.');
+    const proj = allProjects.find((pr) => pr.id === selectedVolumeService.projectId);
+    if (proj) void loadVolumeInstances(proj);
+    const ownerAcc = accountForService(selectedVolumeService);
+    if (ownerAcc) void syncAccountProjects(ownerAcc.id, { trailing: true });
   };
 
   // Handle Volume Deletion (volumeDelete) — erases everything on the disk, so
@@ -2044,7 +2123,12 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy, embedded = f
       if (firstPort) setTargetPortInput(Number(firstPort));
     },
     onBuildConfig: (srv) => void openBuildConfig(srv),
-    onVolume: (srv) => setSelectedVolumeService(srv),
+    onVolume: (srv) => {
+      setSelectedVolumeService(srv);
+      const proj = allProjects.find((pr) => pr.id === srv.projectId);
+      if (proj) openVolumeModal(proj);
+      else setVolumeProjectId(null);
+    },
     onLogs: (srv) => void openDeployLogs(srv),
     onRestart: (srv) => void runCardAction(srv, restartService, 'درخواست ری‌استارت به ریلوی ارسال شد.'),
     onRedeploy: (srv) => void runCardAction(srv, redeployService, 'دیپلوی مجدد در ریلوی صف شد.'),
@@ -2111,13 +2195,28 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy, embedded = f
 
         <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
           <button
-            onClick={() => { invalidateServiceVariables(); void syncAccountProjects(activeAccountId); }}
-            disabled={isSyncingProjects}
+            onClick={() => {
+              if (syncCooldown > 0) return;
+              setSyncCooldown(5);
+              invalidateServiceVariables();
+              // Only this account, separately from other accounts' syncs;
+              // trailing queues one fresh run if a sync is already in
+              // flight instead of sharing its (older) result.
+              const accId = targetAccount?.id || activeAccountId;
+              setLocalSyncCount((c) => c + 1);
+              void syncAccountProjects(accId, { trailing: true }).finally(() =>
+                setLocalSyncCount((c) => Math.max(0, c - 1))
+              );
+            }}
+            disabled={syncCooldown > 0}
             className="btn-glass flex-1 sm:flex-none flex items-center justify-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold disabled:opacity-50"
-            title="فراخوانی تمام پروژه‌ها و سرویس‌های ساخته‌شده مستقیم در اکانت ریلیوی"
+            title="فقط پروژه‌ها و سرویس‌های همین اکانت از ریلیوی همگام می‌شود؛ هر ۵ ثانیه یک بار"
           >
-            <RotateCw className={`h-3.5 w-3.5 text-sky-400 ${isSyncingProjects ? 'animate-spin' : ''}`} />
-            <span>همگام‌سازی پروژه‌ها از ریلیوی</span>
+            <RotateCw className={`h-3.5 w-3.5 text-sky-400 ${localSyncCount > 0 ? 'animate-spin' : ''}`} />
+            <span>
+              همگام‌سازی پروژه‌ها از ریلیوی
+              {syncCooldown > 0 ? ` (${syncCooldown.toLocaleString('fa-IR')})` : ''}
+            </span>
           </button>
 
           <button
@@ -2203,18 +2302,6 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy, embedded = f
           </div>
 
           <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto justify-end flex-wrap">
-            <button
-              onClick={() => openVolumeModal(selectedProject)}
-              className="flex items-center gap-1.5 rounded-xl bg-white/[0.04] border border-white/[0.12] px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-white/[0.09] hover:border-white/25 hover:text-white transition btn-press"
-              title="مدیریت Volume های این پروژه (project.volumes / volumeDelete)"
-            >
-              <HardDrive className="h-3.5 w-3.5 text-sky-400" />
-              <span>
-                Volume‌ها
-                {(selectedProject.volumes?.length || 0) > 0 ? ` (${selectedProject.volumes!.length})` : ''}
-              </span>
-            </button>
-
             <button
               onClick={onOpenDeploy}
               className="flex items-center gap-1.5 rounded-xl btn-primary-olive px-3 py-1.5 text-xs font-bold btn-press"
@@ -2707,14 +2794,14 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy, embedded = f
       {/* 4. Persistent Volume Modal */}
       {selectedVolumeService && (
         <div className="fixed inset-0 z-[2000] flex items-center justify-center bg-[#050811]/55 p-3 backdrop-blur-md modal-backdrop-anim overflow-y-auto">
-          <div className="w-[92vw] max-w-md rounded-3xl glass-modal p-5 modal-content-anim">
+          <div className="w-[94vw] max-w-lg rounded-3xl glass-modal p-5 modal-content-anim max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-white/[0.08] pb-3 mb-4">
               <div className="flex items-center gap-2">
                 <HardDrive className="h-5 w-5 text-sky-400" />
                 <h3 className="text-sm font-bold text-slate-100">ایجاد دیسک پایدار Volume</h3>
               </div>
               <button
-                onClick={() => setSelectedVolumeService(null)}
+                onClick={() => { setSelectedVolumeService(null); setVolumeProjectId(null); }}
                 className="rounded-xl border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:bg-white/[0.08] transition"
               >
                 <X className="h-4 w-4" />
@@ -2738,9 +2825,146 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy, embedded = f
                 </p>
               </div>
 
+            {/* Project volumes live here now (moved from the project
+                header): list, live status and delete, next to adding. */}
+            <div className="border-t border-white/[0.08] pt-3">
+              <div className="flex items-center justify-between mb-2">
+                <h4 className="text-[11px] font-bold text-slate-200">
+                  Volumeهای پروژه{volumeProject ? ` ${volumeProject.name}` : ''}
+                  {volumeRows.length > 0 ? ` (${volumeRows.length.toLocaleString('fa-IR')})` : ''}
+                </h4>
+                <button
+                  onClick={async () => {
+                    if (volumeProject) await loadVolumeInstances(volumeProject);
+                    const acc = volumeProject
+                      ? accounts.find((a) => a.id === volumeProject.accountId) || targetAccount
+                      : targetAccount;
+                    if (acc) await syncAccountProjects(acc.id, { trailing: true });
+                  }}
+                  title="تازه‌سازی وضعیت Volume از ریلوی"
+                  className="rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:bg-white/[0.08] transition"
+                >
+                  <RotateCw className={`h-3.5 w-3.5 ${isLoadingInstances ? 'animate-spin' : ''}`} />
+                </button>
+              </div>
+              <p className="text-[10px] text-slate-400 mb-2">حذف Volume = پاک شدن کل داده‌های روی دیسک</p>
+          {volumeError && (
+            <div className="mb-3 rounded-xl border border-rose-400/35 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-300">
+              {volumeError}
+            </div>
+          )}
+
+          {instancesError && (
+            <div className="mb-3 rounded-xl border border-amber-400/35 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-300">
+              {instancesError} — وضعیت از روی لیست پروژه نمایش داده می‌شود.
+            </div>
+          )}
+
+          {isLoadingInstances && volumeRows.length === 0 ? (
+            <div className="rounded-2xl glass-well px-4 py-8 text-center text-xs text-slate-400">
+              در حال دریافت وضعیت Volume از ریلوی...
+            </div>
+          ) : volumeRows.length === 0 ? (
+            <div className="rounded-2xl glass-well px-4 py-8 text-center text-xs text-slate-500">
+              Volume فعالی در این پروژه نیست.
+            </div>
+          ) : (
+            <>
+              {volumeRows.some((r) => r.isPendingDeletion) && (
+                <div className="mb-2 rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-[10px] leading-relaxed text-amber-200">
+                  ریلوی حذف را نرم انجام می‌دهد: رکوردِ حذف‌شده تا ۴۸ ساعت دیده می‌شود و بعد از تاریخ
+                  مندرج برای همیشه پاک می‌شود.
+                </div>
+              )}
+
+              <div className="space-y-2 max-h-[50vh] overflow-y-auto pr-0.5">
+                {volumeRows.map((vol) => {
+                  const isConfirming = confirmDeleteVolumeId === vol.id;
+                  const pending = !!vol.isPendingDeletion;
+                  const badge = volumeStatusBadge(vol);
+                  const purgeDate = pending && vol.deletedAt
+                    ? new Date(vol.deletedAt).toLocaleDateString('fa-IR')
+                    : null;
+                  return (
+                    <div
+                      key={vol.id}
+                      className="rounded-xl glass-well px-3 py-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-xs font-bold text-slate-100 truncate">{vol.name}</span>
+                            <span
+                              className={`shrink-0 rounded border px-1.5 py-px text-[9px] font-semibold ${badge.cls}`}
+                            >
+                              {badge.label}
+                            </span>
+                          </div>
+                          <div className="truncate text-[10px] text-slate-500 font-mono" dir="ltr">
+                            {vol.id}
+                          </div>
+                        </div>
+
+                        <button
+                          onClick={() => {
+                            if (isConfirming) {
+                              void handleDeleteVolume(vol.id);
+                              return;
+                            }
+                            setConfirmDeleteVolumeId(vol.id);
+                            setTimeout(
+                              () => setConfirmDeleteVolumeId((cur) => (cur === vol.id ? null : cur)),
+                              3000
+                            );
+                          }}
+                          disabled={isDeletingVolume || pending}
+                          className={
+                            isConfirming
+                              ? 'shrink-0 rounded-lg border border-rose-400/60 bg-rose-500/20 px-2.5 py-1.5 text-[11px] font-bold text-rose-200 transition'
+                              : 'shrink-0 rounded-lg border border-white/[0.12] px-2 py-1.5 text-slate-400 hover:border-rose-400/45 hover:text-rose-400 transition disabled:opacity-40'
+                          }
+                          title={
+                            pending
+                              ? 'قبلاً در صف حذف است — تا ۴۸ ساعت دیگر پاک می‌شود'
+                              : isConfirming
+                                ? 'کلیک دوباره = حذف قطعی Volume و همه داده‌هایش'
+                                : 'حذف Volume (volumeDelete)'
+                          }
+                        >
+                          {isConfirming ? (
+                            'حذف قطعی؟'
+                          ) : isDeletingVolume ? (
+                            <RotateCw className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Trash2 className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      </div>
+
+                      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] text-slate-400 font-mono">
+                        {vol.mountPath && (
+                          <span dir="ltr">
+                            {vol.mountPath}
+                          </span>
+                        )}
+                        {typeof vol.sizeMB === 'number' && (
+                          <span dir="ltr" className="tabular-nums">
+                            {vol.currentSizeMB ?? 0}MB / {vol.sizeMB}MB
+                          </span>
+                        )}
+                        {vol.region && <span dir="ltr">{vol.region}</span>}
+                        {purgeDate && <span className="font-sans">حذف نهایی: {purgeDate}</span>}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          )}
+            </div>
               <div className="flex justify-end gap-2 pt-2 border-t border-white/[0.08]">
                 <button
-                  onClick={() => setSelectedVolumeService(null)}
+                  onClick={() => { setSelectedVolumeService(null); setVolumeProjectId(null); }}
                   className="rounded-xl border border-white/[0.12] bg-white/[0.03] px-3.5 py-1.5 text-slate-300 hover:text-white transition"
                 >
                   انصراف
@@ -2971,7 +3195,10 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy, embedded = f
       )}
 
       {/* 5. Deploy Logs Modal */}
-      {selectedLogService && (
+      {selectedLogService && (() => {
+        const liveLogService =
+          allServices.find((srv) => srv.id === selectedLogService.id) || selectedLogService;
+        return (
         <div className="fixed inset-0 z-[2000] flex items-center justify-center bg-[#050811]/55 p-3 backdrop-blur-md modal-backdrop-anim overflow-y-auto">
           <div className="w-[94vw] max-w-3xl rounded-3xl glass-modal p-4 sm:p-5 flex flex-col max-h-[85vh] modal-content-anim">
             <div className="flex items-center justify-between gap-2 border-b border-white/[0.08] pb-3 mb-3">
@@ -2979,22 +3206,22 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy, embedded = f
                 <Terminal className="h-5 w-5 text-sky-400 shrink-0" />
                 <div className="min-w-0">
                   <h3 className="text-sm font-bold text-slate-100 truncate">
-                    لاگ‌های {logSource === 'build' ? 'بیلد' : 'اجرای'} دیپلوی {selectedLogService.name}
+                    لاگ‌های {logSource === 'build' ? 'بیلد' : 'اجرای'} دیپلوی {liveLogService.name}
                   </h3>
                   <p className="text-[10px] text-slate-400 font-mono truncate" dir="ltr">
-                    {selectedLogService.latestDeploymentId || 'no deployment'}
+                    {liveLogService.latestDeploymentId || 'no deployment'}
                   </p>
                 </div>
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
                 <span
-                  className={`text-[10px] font-mono font-semibold ${railStatusColor(selectedLogService)}`}
+                  className={`text-[10px] font-mono font-semibold ${railStatusColor(liveLogService)}`}
                 >
-                  {selectedLogService.deploymentStatus || 'نامشخص'}
+                  {liveLogService.deploymentStatus || 'نامشخص'}
                 </span>
                 <button
-                  onClick={() => loadDeployLogs(selectedLogService)}
+                  onClick={() => loadDeployLogs(liveLogService)}
                   disabled={isLoadingLogs}
                   title="تازه‌سازی لاگ"
                   className="rounded-lg border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:border-white/25 transition disabled:opacity-50"
@@ -3013,6 +3240,11 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy, embedded = f
 
             <div
               ref={logsScrollRef}
+              onScroll={(e) => {
+                const el = e.currentTarget;
+                logsNearBottomRef.current =
+                  el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+              }}
               className="flex-1 min-h-0 overflow-y-auto rounded-2xl glass-well p-3 font-mono text-[11px] space-y-1"
             >
               {isLoadingLogs ? (
@@ -3049,170 +3281,8 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy, embedded = f
             </div>
           </div>
         </div>
-      )}
-
-      {/* 7. Project Volumes Modal */}
-      {volumeProject && (
-        <div className="fixed inset-0 z-[2000] flex items-center justify-center bg-[#050811]/55 p-3 backdrop-blur-md modal-backdrop-anim overflow-y-auto">
-          <div className="w-[92vw] max-w-lg rounded-3xl glass-modal p-5 modal-content-anim">
-            <div className="flex items-center justify-between border-b border-white/[0.08] pb-3 mb-3">
-              <div className="flex items-center gap-2 min-w-0">
-                <HardDrive className="h-5 w-5 text-sky-400 shrink-0" />
-                <div className="min-w-0">
-                  <h3 className="text-sm font-bold text-slate-100 truncate">
-                    Volume های {volumeProject.name}
-                  </h3>
-                  <p className="text-[10px] text-slate-400 truncate">
-                    حذف Volume = پاک شدن کل داده‌های روی دیسک
-                  </p>
-                </div>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <button
-                  onClick={async () => {
-                    if (volumeProject) await loadVolumeInstances(volumeProject);
-                    const acc = accounts.find((a) => a.id === volumeProject.accountId) || targetAccount;
-                    if (acc) await syncAccountProjects(acc.id, { trailing: true });
-                  }}
-                  title="تازه‌سازی وضعیت Volume از ریلوی"
-                  className="rounded-xl border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:bg-white/[0.08] transition"
-                >
-                  <RotateCw className={`h-4 w-4 ${isLoadingInstances ? 'animate-spin' : ''}`} />
-                </button>
-                <button
-                  onClick={() => setVolumeProjectId(null)}
-                  className="rounded-xl border border-white/[0.1] bg-white/[0.03] p-1.5 text-slate-400 hover:text-white hover:bg-white/[0.08] transition"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-
-            {volumeError && (
-              <div className="mb-3 rounded-xl border border-rose-400/35 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-300">
-                {volumeError}
-              </div>
-            )}
-
-            {instancesError && (
-              <div className="mb-3 rounded-xl border border-amber-400/35 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-300">
-                {instancesError} — وضعیت از روی لیست پروژه نمایش داده می‌شود.
-              </div>
-            )}
-
-            {isLoadingInstances && volumeRows.length === 0 ? (
-              <div className="rounded-2xl glass-well px-4 py-8 text-center text-xs text-slate-400">
-                در حال دریافت وضعیت Volume از ریلوی...
-              </div>
-            ) : volumeRows.length === 0 ? (
-              <div className="rounded-2xl glass-well px-4 py-8 text-center text-xs text-slate-500">
-                Volume فعالی در این پروژه نیست.
-              </div>
-            ) : (
-              <>
-                {volumeRows.some((r) => r.isPendingDeletion) && (
-                  <div className="mb-2 rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-[10px] leading-relaxed text-amber-200">
-                    ریلوی حذف را نرم انجام می‌دهد: رکوردِ حذف‌شده تا ۴۸ ساعت دیده می‌شود و بعد از تاریخ
-                    مندرج برای همیشه پاک می‌شود.
-                  </div>
-                )}
-
-                <div className="space-y-2 max-h-[50vh] overflow-y-auto pr-0.5">
-                  {volumeRows.map((vol) => {
-                    const isConfirming = confirmDeleteVolumeId === vol.id;
-                    const pending = !!vol.isPendingDeletion;
-                    const badge = volumeStatusBadge(vol);
-                    const purgeDate = pending && vol.deletedAt
-                      ? new Date(vol.deletedAt).toLocaleDateString('fa-IR')
-                      : null;
-                    return (
-                      <div
-                        key={vol.id}
-                        className="rounded-xl glass-well px-3 py-2.5"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5">
-                              <span className="text-xs font-bold text-slate-100 truncate">{vol.name}</span>
-                              <span
-                                className={`shrink-0 rounded border px-1.5 py-px text-[9px] font-semibold ${badge.cls}`}
-                              >
-                                {badge.label}
-                              </span>
-                            </div>
-                            <div className="truncate text-[10px] text-slate-500 font-mono" dir="ltr">
-                              {vol.id}
-                            </div>
-                          </div>
-
-                          <button
-                            onClick={() => {
-                              if (isConfirming) {
-                                void handleDeleteVolume(vol.id);
-                                return;
-                              }
-                              setConfirmDeleteVolumeId(vol.id);
-                              setTimeout(
-                                () => setConfirmDeleteVolumeId((cur) => (cur === vol.id ? null : cur)),
-                                3000
-                              );
-                            }}
-                            disabled={isDeletingVolume || pending}
-                            className={
-                              isConfirming
-                                ? 'shrink-0 rounded-lg border border-rose-400/60 bg-rose-500/20 px-2.5 py-1.5 text-[11px] font-bold text-rose-200 transition'
-                                : 'shrink-0 rounded-lg border border-white/[0.12] px-2 py-1.5 text-slate-400 hover:border-rose-400/45 hover:text-rose-400 transition disabled:opacity-40'
-                            }
-                            title={
-                              pending
-                                ? 'قبلاً در صف حذف است — تا ۴۸ ساعت دیگر پاک می‌شود'
-                                : isConfirming
-                                  ? 'کلیک دوباره = حذف قطعی Volume و همه داده‌هایش'
-                                  : 'حذف Volume (volumeDelete)'
-                            }
-                          >
-                            {isConfirming ? (
-                              'حذف قطعی؟'
-                            ) : isDeletingVolume ? (
-                              <RotateCw className="h-3.5 w-3.5 animate-spin" />
-                            ) : (
-                              <Trash2 className="h-3.5 w-3.5" />
-                            )}
-                          </button>
-                        </div>
-
-                        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] text-slate-400 font-mono">
-                          {vol.mountPath && (
-                            <span dir="ltr">
-                              {vol.mountPath}
-                            </span>
-                          )}
-                          {typeof vol.sizeMB === 'number' && (
-                            <span dir="ltr" className="tabular-nums">
-                              {vol.currentSizeMB ?? 0}MB / {vol.sizeMB}MB
-                            </span>
-                          )}
-                          {vol.region && <span dir="ltr">{vol.region}</span>}
-                          {purgeDate && <span className="font-sans">حذف نهایی: {purgeDate}</span>}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </>
-            )}
-
-            <div className="mt-4 flex justify-end border-t border-white/[0.08] pt-3">
-              <button
-                onClick={() => setVolumeProjectId(null)}
-                className="rounded-xl border border-white/[0.12] bg-white/[0.03] px-3.5 py-1.5 text-xs text-slate-300 hover:text-white transition"
-              >
-                بستن
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* New Project Modal */}
       {isNewProjectModalOpen && (

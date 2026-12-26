@@ -211,6 +211,32 @@ async function startServer() {
   // route-level parser could see them (global parser runs first).
   app.use(express.json({ limit: '10mb' }));
 
+  // A client that disconnects mid-body (refresh/redeploy while a request
+  // is in flight) makes raw-body raise BadRequestError 'request aborted'.
+  // That is not a server error: close quietly, no stack in the log. Other
+  // body-parse failures get a plain JSON 400 instead of Express's default
+  // HTML error page + stack.
+  app.use((err: any, req: any, res: any, next: any) => {
+    const aborted =
+      err?.type === 'request.aborted' ||
+      err?.code === 'ECONNABORTED' ||
+      err?.code === 'ECONNRESET' ||
+      /request aborted/i.test(String(err?.message || ''));
+    if (aborted || req.aborted || res.destroyed) {
+      if (!res.headersSent && !res.destroyed) res.destroy();
+      return;
+    }
+    if (err?.type === 'entity.parse.failed' || err instanceof SyntaxError) {
+      if (!res.headersSent) res.status(400).json({ error: 'بدنه درخواست معتبر نیست.' });
+      return;
+    }
+    if (err?.type === 'entity.too.large') {
+      if (!res.headersSent) res.status(413).json({ error: 'حجم درخواست بیش از حد مجاز است.' });
+      return;
+    }
+    next(err);
+  });
+
   // Auth: public status/setup/login/logout, then gate everything else under /api
   mountAuthRoutes(app);
 
@@ -3403,6 +3429,20 @@ async function startServer() {
 
   const httpServer = app.listen(PORT, '0.0.0.0', () => {
     console.log(`🚀 Railway Hub server running at http://0.0.0.0:${PORT}`);
+  });
+
+  // Socket-level client errors (aborted/reset connections) — close the
+  // socket quietly instead of Node's default stack dump.
+  httpServer.on('clientError', (err: any, socket: any) => {
+    try {
+      if (socket.writable && !socket.destroyed) {
+        socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+      } else {
+        socket.destroy();
+      }
+    } catch {
+      try { socket.destroy(); } catch {}
+    }
   });
 
   // State writes are coalesced (~100ms); flush before exit so a Railway

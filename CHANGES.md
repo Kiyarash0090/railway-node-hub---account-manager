@@ -1,3 +1,31 @@
+# Railway Node Hub — Account sync button, volumes in add-volume, live deploy logs
+
+- «همگام‌سازی پروژه‌ها از ریلیوی» in account detail syncs only that
+  account, separately from other accounts (trailing run if one is
+  already in flight instead of sharing its older result), and is
+  pressable once every 5 seconds with a countdown; the global sync
+  spinner no longer locks it.
+- The project-header «Volumeها» button is gone; project volumes
+  (list, live status, refresh, two-step delete) now live inside the
+  service's add-Volume modal, next to creating a disk. Creating a
+  volume keeps the modal open and refreshes the list.
+- The deploy/runtime logs modal refreshes every 5 seconds while open
+  and visible, re-resolving the service each tick so a new deployment
+  is picked up; silent refreshes keep current lines and scroll
+  position (auto-scroll only when already at the bottom).
+- Deploy error logs no longer go stale across deployments: the live
+  poll resets build log/stage stamps/finish time when the deployment
+  id (or attempt) changes and fetches the new deployment's build log
+  on failure; the card's fetched build log is keyed by deployment id
+  and a stored log from a previous deployment is never shown for the
+  new one.
+- Server: a client aborting a request mid-body (`request aborted`
+  from raw-body, e.g. refresh during redeploy) is closed quietly with
+  no stack trace; malformed/oversize JSON bodies get plain JSON
+  400/413, and socket clientErrors close without a stack dump.
+
+---
+
 # Railway Node Hub — Resource usage hidden by default
 
 - The «مصرف منابع» section in account detail now starts hidden on

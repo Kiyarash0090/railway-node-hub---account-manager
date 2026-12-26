@@ -2471,7 +2471,15 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             const status = String(dep.status).toUpperCase();
             const failed = ['FAILED', 'CRASHED'].includes(status);
             const phaseOf = deployPhaseFor(status);
-            const prevStageTs = item.state.stageTimestamps || {};
+            // A new deployment (or a new attempt of the same one) starts
+            // clean: the previous deployment's build log / stage stamps /
+            // finish time must not carry over, or its error log masks the
+            // new deployment's own failure.
+            const attemptNum = Number(dep.attempt) || undefined;
+            const deploymentChanged =
+              (!!item.state.deploymentId && item.state.deploymentId !== dep.id) ||
+              (!!attemptNum && !!item.state.attempt && attemptNum > item.state.attempt);
+            const prevStageTs = deploymentChanged ? {} : item.state.stageTimestamps || {};
             // First time this stage is observed, stamp it; later polls keep
             // the original stamp so the duration is the real one.
             const stageTimestamps = phaseOf
@@ -2479,12 +2487,12 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               : prevStageTs;
             const finishedAt =
               ['SUCCESS', 'FAILED', 'CRASHED', 'REMOVED'].includes(status)
-                ? item.state.finishedAt ?? Date.now()
+                ? (deploymentChanged ? undefined : item.state.finishedAt) ?? Date.now()
                 : undefined;
 
             // A build that dies here never runs, so its runtime logs are
             // empty — buildLogs is the only account of what went wrong.
-            let buildLogs = item.state.buildLogs;
+            let buildLogs = deploymentChanged ? undefined : item.state.buildLogs;
             if (failed && !buildLogs) {
               try {
                 const logRes = await getRailwayBuildLogs({
@@ -2511,13 +2519,23 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             // be reset by this poll (a stuck build still expires).
             setServiceDeployState(item.serviceId, {
               ...item.state,
-              updatedAt: item.anchor,
+              ...(deploymentChanged
+                ? {
+                    startedAt: Number.isFinite(created) ? created : Date.now(),
+                    domain: undefined,
+                  }
+                : {}),
+              updatedAt: deploymentChanged
+                ? Number.isFinite(created)
+                  ? created
+                  : Date.now()
+                : item.anchor,
               railwayStatus: status,
               deploymentId: dep.id,
               buildLogs,
               stageTimestamps,
               finishedAt,
-              attempt: Number(dep.attempt) || undefined,
+              attempt: attemptNum,
               // Railway reaching a terminal state is authoritative: stop the
               // spinner even if the flow that started it is still busy.
               status:
