@@ -92,14 +92,6 @@ export async function testTelegramConnection(
   });
 }
 
-export async function backupToTelegram(): Promise<{ lastBackupAt: string; fileName: string }> {
-  return jsonFetch('/api/telegram/backup', { method: 'POST' });
-}
-
-export async function restoreFromTelegram(): Promise<void> {
-  await jsonFetch('/api/telegram/restore', { method: 'POST' });
-}
-
 /** Navigates to the download endpoint — Content-Disposition makes the browser
  *  save the file without leaving the page. */
 export function downloadLocalBackup(): void {

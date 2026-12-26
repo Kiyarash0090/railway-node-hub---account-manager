@@ -1,3 +1,18 @@
+# Railway Node Hub — Settings backup/bot separation
+
+- The two Settings rows no longer open the same combined modal.
+  «ربات تلگرام و بله» shows only bot settings (tokens, chat IDs,
+  toggles, monitor) with no backup section; «پشتیبان‌گیری و بازیابی»
+  shows only standalone file backup (download database JSON, restore
+  from a JSON file).
+- Telegram/Bale backup actions were removed from Settings entirely:
+  no «ارسال پشتیبان به تلگرام» and no restore-from-Telegram in the
+  panel. Bot-side backup/restore commands inside the Telegram/Bale
+  bots themselves are unchanged, and the server endpoints they call
+  (`/api/telegram/backup`, `/api/telegram/restore`) remain.
+
+---
+
 # Railway Node Hub — Header account switcher ordering
 
 - The header account dropdown now lists: the selected account first,

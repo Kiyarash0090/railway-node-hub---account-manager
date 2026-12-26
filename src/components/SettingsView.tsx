@@ -40,9 +40,11 @@ const Row: React.FC<{
 export const SettingsView: React.FC = () => {
   const { setActiveTab } = useHubUI();
   const [isTelegramOpen, setIsTelegramOpen] = useState(false);
+  const [isBackupOpen, setIsBackupOpen] = useState(false);
   const [isAccountMenuOpen, setIsAccountMenuOpen] = useState(false);
 
   useBackHandler(isTelegramOpen, () => setIsTelegramOpen(false));
+  useBackHandler(isBackupOpen, () => setIsBackupOpen(false));
   useBackHandler(isAccountMenuOpen, () => setIsAccountMenuOpen(false));
 
   return (
@@ -59,8 +61,8 @@ export const SettingsView: React.FC = () => {
       <Row
         icon={DatabaseBackup}
         title="پشتیبان‌گیری و بازیابی"
-        subtitle="ارسال بکاپ به تلگرام/بله، دانلود JSON و بازیابی دیتابیس"
-        onClick={() => setIsTelegramOpen(true)}
+        subtitle="دانلود JSON و بازیابی دیتابیس از فایل"
+        onClick={() => setIsBackupOpen(true)}
         onWarm={preloadTelegramBackupModal}
       />
       <Row
@@ -83,7 +85,12 @@ export const SettingsView: React.FC = () => {
 
       {isTelegramOpen && (
         <Suspense fallback={null}>
-          <TelegramBackupModalLazy isOpen={isTelegramOpen} onClose={() => setIsTelegramOpen(false)} />
+          <TelegramBackupModalLazy mode="bot" isOpen={isTelegramOpen} onClose={() => setIsTelegramOpen(false)} />
+        </Suspense>
+      )}
+      {isBackupOpen && (
+        <Suspense fallback={null}>
+          <TelegramBackupModalLazy mode="backup" isOpen={isBackupOpen} onClose={() => setIsBackupOpen(false)} />
         </Suspense>
       )}
       {isAccountMenuOpen && (

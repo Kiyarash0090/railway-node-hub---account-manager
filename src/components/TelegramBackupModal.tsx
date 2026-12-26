@@ -6,7 +6,6 @@ import {
   Zap,
   Upload,
   Download,
-  RotateCcw,
   DatabaseBackup,
   ArchiveRestore,
   CheckCircle2,
@@ -18,8 +17,6 @@ import {
   saveBotSettings,
   getBotStatus,
   testTelegramConnection,
-  backupToTelegram,
-  restoreFromTelegram,
   downloadLocalBackup,
   restoreLocalBackup,
 } from '../services/telegramApi';
@@ -27,11 +24,15 @@ import {
 interface TelegramBackupModalProps {
   isOpen: boolean;
   onClose: () => void;
+  /** 'bot': Telegram/Bale bot settings only. 'backup': backup/restore only.
+   *  The two Settings rows open the same component in different modes so
+   *  backup controls no longer duplicate inside bot settings. */
+  mode: 'bot' | 'backup';
 }
 
 type Feedback = { kind: 'success' | 'error'; text: string } | null;
-type Busy = 'save' | 'test' | 'backup' | 'restore-tg' | 'restore-file' | null;
-type ConfirmStep = 'tg' | 'file' | null;
+type Busy = 'save' | 'test' | 'restore-file' | null;
+type ConfirmStep = 'file' | null;
 
 const inputClass =
   'glass-input w-full rounded-xl px-3 py-2 text-xs placeholder:text-slate-500 transition';
@@ -42,7 +43,8 @@ const secondaryBtn =
 const primaryBtn =
   'flex items-center justify-center gap-1.5 rounded-xl btn-primary-olive px-3 py-2 text-xs font-bold disabled:opacity-40 disabled:cursor-not-allowed btn-press';
 
-export const TelegramBackupModal: React.FC<TelegramBackupModalProps> = ({ isOpen, onClose }) => {
+export const TelegramBackupModal: React.FC<TelegramBackupModalProps> = ({ isOpen, onClose, mode }) => {
+  const isBackup = mode === 'backup';
   const [config, setConfig] = useState<TelegramConfig | null>(null);
   const [telegramBotToken, setTelegramBotToken] = useState('');
   const [telegramChatId, setTelegramChatId] = useState('');
@@ -100,8 +102,6 @@ export const TelegramBackupModal: React.FC<TelegramBackupModalProps> = ({ isOpen
       cancelled = true;
     };
   }, [isOpen]);
-
-  const hasSavedConfig = (!!config?.telegramBotToken && !!config?.telegramChatId) || (!!config?.baleBotToken && !!config?.baleChatId);
 
   const finishRestore = () => {
     setRestored(true);
@@ -180,36 +180,6 @@ export const TelegramBackupModal: React.FC<TelegramBackupModalProps> = ({ isOpen
     setBusy(null);
   };
 
-  const doBackup = async () => {
-    setBusy('backup');
-    setFeedback(null);
-    try {
-      const r = await backupToTelegram();
-      const cfg = await getTelegramConfig().catch(() => null);
-      if (cfg) setConfig(cfg);
-      setFeedback({
-        kind: 'success',
-        text: `بک‌اپ با موفقیت به تلگرام ارسال شد (${r.fileName})`,
-      });
-    } catch (err) {
-      setFeedback({ kind: 'error', text: (err as Error).message });
-    }
-    setBusy(null);
-  };
-
-  const doRestoreFromTelegram = async () => {
-    setConfirm(null);
-    setBusy('restore-tg');
-    setFeedback(null);
-    try {
-      await restoreFromTelegram();
-      finishRestore();
-    } catch (err) {
-      setFeedback({ kind: 'error', text: (err as Error).message });
-      setBusy(null);
-    }
-  };
-
   const onFilePicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -263,11 +233,21 @@ export const TelegramBackupModal: React.FC<TelegramBackupModalProps> = ({ isOpen
         <div className="flex items-center justify-between px-4 sm:px-6 py-3.5 sm:py-4 bg-white/[0.02] border-b border-white/[0.08] shrink-0">
           <div className="flex items-center gap-2.5">
             <div className="flex h-9 w-9 items-center justify-center rounded-2xl border border-sky-400/25 bg-sky-500/10 text-sky-400 shrink-0">
-              <Send className="h-4 w-4 sm:h-5 sm:w-5" />
+              {isBackup ? (
+                <DatabaseBackup className="h-4 w-4 sm:h-5 sm:w-5" />
+              ) : (
+                <Send className="h-4 w-4 sm:h-5 sm:w-5" />
+              )}
             </div>
             <div>
-              <h2 className="text-sm sm:text-base font-black text-slate-100">پشتیبان‌گیری و بازیابی دیتابیس</h2>
-              <p className="text-[11px] text-slate-400">ارسال بک‌اپ به تلگرام/بله یا دانلود/بازیابی فایل JSON</p>
+              <h2 className="text-sm sm:text-base font-black text-slate-100">
+                {isBackup ? 'پشتیبان‌گیری و بازیابی دیتابیس' : 'ربات تلگرام و بله'}
+              </h2>
+              <p className="text-[11px] text-slate-400">
+                {isBackup
+                  ? 'دانلود فایل JSON دیتابیس یا بازیابی از فایل'
+                  : 'توکن و چت آیدی، فعال‌سازی ربات، اعلان‌ها و مانیتور خودکار'}
+              </p>
             </div>
           </div>
           <button
@@ -306,6 +286,8 @@ export const TelegramBackupModal: React.FC<TelegramBackupModalProps> = ({ isOpen
             </div>
           )}
 
+          {!isBackup && (
+          <>
           {/* 1) Telegram Connection */}
           <div className="glass-well rounded-2xl p-3.5 space-y-3">
             <div className="flex items-center gap-1.5 text-xs font-bold text-slate-100">
@@ -514,6 +496,11 @@ export const TelegramBackupModal: React.FC<TelegramBackupModalProps> = ({ isOpen
             </div>
           </div>
 
+          </>
+          )}
+
+          {isBackup && (
+          <>
           {/* 2) Backup */}
           <div className="glass-well rounded-2xl p-3.5 space-y-3">
             <div className="flex items-center gap-1.5 text-xs font-bold text-slate-100">
@@ -521,15 +508,6 @@ export const TelegramBackupModal: React.FC<TelegramBackupModalProps> = ({ isOpen
               پشتیبان‌گیری
             </div>
             <div className="flex flex-wrap gap-2">
-              <button
-                onClick={doBackup}
-                disabled={busy !== null || !hasSavedConfig}
-                className={primaryBtn}
-                title={hasSavedConfig ? 'ارسال فایل دیتابیس به چت تلگرام' : 'ابتدا تنظیمات را ذخیره کنید'}
-              >
-                <Send className="h-3.5 w-3.5" />
-                {busy === 'backup' ? 'در حال ارسال…' : 'ارسال پشتیبان به تلگرام'}
-              </button>
               <button
                 onClick={() => downloadLocalBackup()}
                 disabled={busy !== null}
@@ -540,15 +518,6 @@ export const TelegramBackupModal: React.FC<TelegramBackupModalProps> = ({ isOpen
                 دانلود فایل JSON
               </button>
             </div>
-            {config?.lastBackupAt ? (
-              <p className="text-[11px] text-slate-400">
-                آخرین بک‌اپ تلگرام:{' '}
-                <span className="text-slate-100 tabular-nums">{new Date(config.lastBackupAt).toLocaleString('fa-IR')}</span>
-                {config.lastBackupFileName ? ` — ${config.lastBackupFileName}` : ''}
-              </p>
-            ) : (
-              <p className="text-[11px] text-slate-500">هنوز بک‌اپی در تلگرام ثبت نشده است.</p>
-            )}
           </div>
 
           {/* 3) Restore */}
@@ -563,15 +532,6 @@ export const TelegramBackupModal: React.FC<TelegramBackupModalProps> = ({ isOpen
             </p>
 
             <div className="flex flex-wrap gap-2">
-              <button
-                onClick={() => setConfirm('tg')}
-                disabled={busy !== null || !hasSavedConfig}
-                className={secondaryBtn}
-                title={hasSavedConfig ? 'بازیابی از آخرین فایل بک‌اپ ارسال‌شده به تلگرام' : 'ابتدا تنظیمات را ذخیره کنید'}
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                {busy === 'restore-tg' ? 'در حال بازیابی…' : 'بازیابی از آخرین پشتیبان تلگرام'}
-              </button>
               <button
                 onClick={() => fileInputRef.current?.click()}
                 disabled={busy !== null}
@@ -588,28 +548,6 @@ export const TelegramBackupModal: React.FC<TelegramBackupModalProps> = ({ isOpen
                 onChange={onFilePicked}
               />
             </div>
-
-            {confirm === 'tg' && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-rose-400/40 bg-rose-500/10 p-3 text-xs">
-                <span className="text-rose-200">
-                  آیا مطمئن هستید؟ دیتابیس فعلی با آخرین پشتیبان تلگرام جایگزین می‌شود.
-                </span>
-                <div className="flex gap-1.5 shrink-0">
-                  <button
-                    onClick={doRestoreFromTelegram}
-                    className="rounded-lg bg-rose-500 px-3 py-1.5 font-bold text-white hover:bg-rose-600 transition btn-press"
-                  >
-                    بله، بازیابی کن
-                  </button>
-                  <button
-                    onClick={() => setConfirm(null)}
-                    className="rounded-lg border border-white/[0.15] px-3 py-1.5 text-slate-300 hover:bg-white/[0.08] transition"
-                  >
-                    انصراف
-                  </button>
-                </div>
-              </div>
-            )}
 
             {confirm === 'file' && pendingFile && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-rose-400/40 bg-rose-500/10 p-3 text-xs">
@@ -636,6 +574,8 @@ export const TelegramBackupModal: React.FC<TelegramBackupModalProps> = ({ isOpen
               </div>
             )}
           </div>
+          </>
+          )}
         </div>
       </div>
     </div>
