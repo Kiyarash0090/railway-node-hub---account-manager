@@ -624,3 +624,5 @@ deploy from web and one from the bot (streaming upload proof), GitHub/compose
 deploy, restart/stop/delete service, domains + volumes, metrics tab, budget
 alert, bot menus + a mutation + backup/restore on both platforms, login
 after redeploy (session survives), container restart (state intact).
+
+- Accounts card header: name row (status dot, truncating name, rename, pin) split from chips row (active badge, plan/Trial chip, convert-to-Free) which wraps; no overlap when all chips present.
