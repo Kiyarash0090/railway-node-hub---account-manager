@@ -1,64 +1,35 @@
 import React, { useMemo, useState } from 'react';
 import {
-  AlertCircle,
   BarChart3,
   CheckCircle2,
   ChevronRight,
-  Globe,
   MoreHorizontal,
   Plus,
-  RefreshCw,
   Tag,
   X,
 } from 'lucide-react';
 import { useHubData, useHubUI, useBackHandler } from '../context/HubContext';
-import { regionLabel, RAILWAY_REGIONS } from '../types';
-import { setRailwayRegion, convertRailwayAccountToFree, renameRailwayWorkspace } from '../services/railwayApi';
-import { extractApiError } from '../utils/githubRepo';
+import { regionLabel } from '../types';
 import { NodesView } from './NodesView';
-import { accountDotTone, accountServices, ActionSheet, CreditBar, StatusDot } from './glass';
-
-const REGION_META: Record<string, { subtitle: string; badge: string }> = {
-  iad: { subtitle: 'شرق آمریکا — ویرجینیا', badge: 'US-E' },
-  pdx: { subtitle: 'غرب آمریکا — اورگن', badge: 'US-W' },
-  sfo: { subtitle: 'غرب آمریکا — کالیفرنیا', badge: 'US-W' },
-  ams: { subtitle: 'اروپا — آمستردام', badge: 'EU-W' },
-  sin: { subtitle: 'آسیا — سنگاپور', badge: 'ASIA' },
-};
+import { accountDotTone, accountServices, CreditBar, StatusDot } from './glass';
+import { AccountActionsSheet, renameAccountEverywhere } from './AccountActions';
 
 /** Account detail: header + credit summary + every account action in the ⋯
  *  sheet (rename incl. workspace, copy token, convert to Free, region, tags,
  *  delete), with the account's services (NodesView) below. With no specific
  *  account selected it is the all-accounts services view. */
 export const AccountDetail: React.FC<{ onOpenDeploy: () => void }> = ({ onOpenDeploy }) => {
-  const {
-    accounts,
-    activeAccount,
-    deleteAccount,
-    refreshAccountBalances,
-    updateAccount,
-    addLog,
-    sendCustomAlert,
-    serviceHistoryMetrics,
-  } = useHubData();
-  const { activeAccountId, setActiveAccountId, setActiveTab } = useHubUI();
+  const { accounts, activeAccount, updateAccount, addLog, sendCustomAlert, serviceHistoryMetrics } =
+    useHubData();
+  const { setActiveTab } = useHubUI();
   const acc = activeAccount;
 
   const [sheetOpen, setSheetOpen] = useState(false);
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState('');
-  const [copied, setCopied] = useState(false);
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  const [confirmConvert, setConfirmConvert] = useState(false);
-  const [converting, setConverting] = useState(false);
-  const [convertError, setConvertError] = useState<string | null>(null);
-  const [regionOpen, setRegionOpen] = useState(false);
-  const [regionSavingCode, setRegionSavingCode] = useState<string | null>(null);
-  const [regionError, setRegionError] = useState<string | null>(null);
   const [editingTags, setEditingTags] = useState(false);
   const [tagDraft, setTagDraft] = useState('');
 
-  useBackHandler(regionOpen, () => setRegionOpen(false));
   useBackHandler(editingTags, () => setEditingTags(false));
 
   const services = useMemo(() => (acc ? accountServices(acc) : []), [acc]);
@@ -79,12 +50,12 @@ export const AccountDetail: React.FC<{ onOpenDeploy: () => void }> = ({ onOpenDe
       for (const pts of series) sum += pts[pts.length - len + i]?.memory || 0;
       totals.push(sum);
     }
-    const max = Math.max(...totals, 1);
-    const min = Math.min(...totals, 0);
-    const range = Math.max(max - min, 1);
+    const max = Math.max(...totals);
+    const min = Math.min(...totals);
+    const range = max - min;
     const points = totals.map((v, i) => [
       (i / (len - 1)) * 160,
-      30 - ((v - min) / range) * 24,
+      range > 0 ? 28 - ((v - min) / range) * 22 : 17,
     ]);
     const line = points.map(([x, y], i) => `${i === 0 ? 'M' : 'L'}${x.toFixed(1)} ${y.toFixed(1)}`).join(' ');
     return { line, area: `${line} L160 34 L0 34 Z`, last: totals[totals.length - 1] };
@@ -118,122 +89,8 @@ export const AccountDetail: React.FC<{ onOpenDeploy: () => void }> = ({ onOpenDe
       : acc.plan;
 
   const handleSaveName = async () => {
-    const name = nameDraft.trim();
     setEditingName(false);
-    if (!name || acc.name === name) return;
-    updateAccount(acc.id, { name });
-    const res = await renameRailwayWorkspace({
-      token: acc.token,
-      workspaceId: acc.workspaceId || undefined,
-      name,
-    });
-    if (res.error) {
-      addLog({
-        level: 'warn',
-        serviceName: name,
-        message: `[ACCOUNT_RENAMED] Hub name set to "${name}"; Railway workspace rename failed: ${res.error}`,
-      });
-      sendCustomAlert(
-        'اسم ورک‌اسپیس در Railway عوض نشد',
-        `اسم داخل پنل «${name}» شد ولی تغییر اسم ورک‌اسپیس در Railway ناموفق بود: ${res.error}`,
-        'warning'
-      );
-      return;
-    }
-    addLog({
-      level: 'info',
-      serviceName: name,
-      message: `[ACCOUNT_RENAMED] "${acc.name}" -> "${name}" (hub + Railway workspace).`,
-    });
-  };
-
-  const handleCopyToken = async () => {
-    try {
-      await navigator.clipboard.writeText(acc.token);
-    } catch {
-      const ta = document.createElement('textarea');
-      ta.value = acc.token;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      document.body.removeChild(ta);
-    }
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 2000);
-  };
-
-  const handleConvertToFree = async () => {
-    if (converting) return;
-    if (!confirmConvert) {
-      setConfirmConvert(true);
-      setConvertError(null);
-      window.setTimeout(() => setConfirmConvert(false), 4000);
-      return;
-    }
-    setConfirmConvert(false);
-    setConverting(true);
-    setConvertError(null);
-    const res = await convertRailwayAccountToFree({
-      token: acc.token,
-      workspaceId: acc.workspaceId || undefined,
-    });
-    setConverting(false);
-    if (res.error) {
-      setConvertError(res.error);
-      sendCustomAlert('خطا در تبدیل به Free', `اکانت ${acc.name}: ${res.error}`, 'warning');
-      return;
-    }
-    updateAccount(acc.id, { plan: 'Free', isTrialing: false });
-    addLog({
-      level: 'info',
-      serviceName: acc.name,
-      message: `[PLAN] Converted ${res.planBefore || 'Trial'} -> ${res.planAfter || 'Free'} via API.`,
-    });
-    sendCustomAlert(
-      'پلن به Free تبدیل شد',
-      `اکانت ${acc.name} از Trial به Free تبدیل شد. سرویس‌ها روی Free باید Serverless (خواب خودکار) روشن داشته باشند.`,
-      'info'
-    );
-    void refreshAccountBalances();
-  };
-
-  const handleRegionChange = async (code: string) => {
-    if (!code || code === acc.preferredRegion) {
-      setRegionOpen(false);
-      return;
-    }
-    setRegionSavingCode(code);
-    setRegionError(null);
-    try {
-      const res = await setRailwayRegion({
-        token: acc.token,
-        region: code,
-        workspaceId: acc.workspaceId || undefined,
-      });
-      const err = extractApiError(res, '');
-      if (err) throw new Error(err);
-      if (res?.ok === false) throw new Error('ریلوی تغییر ریجن اکانت را نپذیرفت');
-      updateAccount(acc.id, { preferredRegion: code });
-      addLog({
-        level: 'warn',
-        serviceName: acc.name,
-        message: `[ACCOUNT_REGION] Default region changed to ${code} (${regionLabel(code)}) — applies to new deployments.`,
-      });
-      sendCustomAlert(
-        'ریجن اکانت تغییر کرد',
-        `ریجن پیش‌فرض اکانت ${acc.name} به ${regionLabel(code)} تغییر کرد. سرویس‌های جدید در این ریجن ساخته می‌شوند؛ سرویس‌های موجود جابه‌جا نمی‌شوند.`,
-        'info'
-      );
-      setRegionOpen(false);
-    } catch (e: any) {
-      const msg = e.message || 'تغییر ریجن اکانت ناموفق بود';
-      setRegionError(msg);
-      sendCustomAlert('خطا در تغییر ریجن', msg, 'warning');
-    } finally {
-      setRegionSavingCode(null);
-    }
+    await renameAccountEverywhere(acc, nameDraft, { updateAccount, addLog, sendCustomAlert });
   };
 
   const handleAddTag = () => {
@@ -248,32 +105,21 @@ export const AccountDetail: React.FC<{ onOpenDeploy: () => void }> = ({ onOpenDe
     setTagDraft('');
   };
 
-  const handleDelete = () => {
-    if (!confirmDelete) {
-      setConfirmDelete(true);
-      window.setTimeout(() => setConfirmDelete(false), 3000);
-      return;
-    }
-    deleteAccount(acc.id);
-    setActiveAccountId('all');
-    setActiveTab('accounts');
-  };
-
   return (
     <div className="stagger-in space-y-4 pb-32 lg:pb-10">
       {/* Header */}
-      <div className="flex items-center gap-2 px-1">
+      <div className="flex flex-wrap items-center gap-2 px-1">
         <button
           type="button"
           onClick={() => setActiveTab('accounts')}
-          className="btn-glass flex shrink-0 items-center gap-1 rounded-full px-3 py-1.5 text-[12px] font-semibold"
+          className="btn-glass order-1 flex shrink-0 items-center gap-1 rounded-full px-3 py-1.5 text-[12px] font-semibold"
         >
           <ChevronRight className="h-3.5 w-3.5" />
           اکانت‌ها
         </button>
-        <StatusDot tone={accountDotTone(acc)} />
+        <span className="order-2 flex shrink-0"><StatusDot tone={accountDotTone(acc)} /></span>
         {editingName ? (
-          <span className="inline-flex min-w-0 items-center gap-1.5">
+          <span className="order-3 inline-flex min-w-0 flex-1 items-center gap-1.5 sm:flex-none">
             <input
               autoFocus
               value={nameDraft}
@@ -284,7 +130,7 @@ export const AccountDetail: React.FC<{ onOpenDeploy: () => void }> = ({ onOpenDe
               }}
               onBlur={() => void handleSaveName()}
               placeholder="اسم اکانت"
-              className="w-44 rounded-xl glass-input px-3 py-1.5 text-sm font-bold"
+              className="w-full min-w-0 rounded-xl glass-input px-3 py-1.5 text-sm font-bold sm:w-44"
             />
             <button
               type="button"
@@ -297,31 +143,23 @@ export const AccountDetail: React.FC<{ onOpenDeploy: () => void }> = ({ onOpenDe
             </button>
           </span>
         ) : (
-          <h1 className="min-w-[9rem] flex-1 truncate text-[19px] font-extrabold text-slate-50 sm:min-w-0 sm:flex-none">{acc.name}</h1>
+          <h1 className="order-3 min-w-0 flex-1 truncate text-[19px] font-extrabold text-slate-50 sm:flex-none">{acc.name}</h1>
         )}
-        <span className="chip-plan shrink-0">{trialLabel}</span>
-        <span className="hidden flex-1 sm:block" />
+        <span className="order-5 h-0 basis-full sm:hidden" aria-hidden="true" />
+        <span className="chip-plan order-6 shrink-0 sm:order-4">{trialLabel}</span>
+        <span className="order-5 hidden flex-1 sm:block" />
         <button
           type="button"
           onClick={() => setActiveTab('metrics')}
-          className="btn-glass hidden items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12px] font-semibold md:inline-flex"
+          className="btn-glass order-6 hidden items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12px] font-semibold md:inline-flex"
         >
           <BarChart3 className="h-3.5 w-3.5" />
           مصرف منابع
         </button>
         <button
           type="button"
-          onClick={onOpenDeploy}
-          className="btn-glass-primary flex shrink-0 items-center gap-1.5 rounded-full px-4 py-2 text-[12px] font-bold"
-        >
-          <Plus className="h-4 w-4" />
-          <span className="hidden sm:inline">دیپلوی سرویس</span>
-          <span className="sm:hidden">دیپلوی</span>
-        </button>
-        <button
-          type="button"
           onClick={() => setSheetOpen(true)}
-          className="btn-glass flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
+          className="btn-glass order-4 flex h-9 w-9 shrink-0 items-center justify-center rounded-full sm:order-8"
           title="گزینه‌های اکانت"
           aria-label="گزینه‌های اکانت"
         >
@@ -372,7 +210,7 @@ export const AccountDetail: React.FC<{ onOpenDeploy: () => void }> = ({ onOpenDe
             <svg width="100%" height="34" viewBox="0 0 160 34" preserveAspectRatio="none" aria-hidden="true">
               <defs>
                 <linearGradient id="acc-spark" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0" stopColor="#a5d65c" stopOpacity="0.45" />
+                  <stop offset="0" stopColor="#a5d65c" stopOpacity="0.18" />
                   <stop offset="1" stopColor="#a5d65c" stopOpacity="0" />
                 </linearGradient>
               </defs>
@@ -444,134 +282,21 @@ export const AccountDetail: React.FC<{ onOpenDeploy: () => void }> = ({ onOpenDe
               تگ
             </button>
           )}
-          {copied && <span className="text-[11px] font-semibold text-emerald-300">توکن کپی شد</span>}
         </div>
 
-        {convertError && (
-          <div className="mt-3 flex items-center gap-2 rounded-2xl border border-rose-400/35 bg-rose-500/10 px-3 py-2.5 text-[11.5px] text-rose-200">
-            <AlertCircle className="h-4 w-4 shrink-0" />
-            <span>تبدیل به Free ناموفق بود: {convertError}</span>
-          </div>
-        )}
       </section>
-
-      {/* Region picker */}
-      {regionOpen && (
-        <section className="glass-lite rounded-[24px] p-4">
-          <div className="mb-3 flex items-center justify-between gap-2 border-b border-white/[0.08] pb-2.5">
-            <div className="flex items-center gap-1.5 text-[12px] font-bold text-slate-50">
-              <Globe className="h-4 w-4 text-sky-400" />
-              انتخاب ریجن سرور (اعمال روی سرویس‌های جدید)
-            </div>
-            <button
-              type="button"
-              disabled={Boolean(regionSavingCode)}
-              onClick={() => setRegionOpen(false)}
-              className="rounded-full p-1 text-slate-400 transition hover:bg-white/10 hover:text-white disabled:opacity-50"
-              title="بستن"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-          {regionError && (
-            <div className="mb-3 flex items-center gap-2 rounded-2xl border border-rose-400/35 bg-rose-500/10 px-3 py-2.5 text-[11.5px] text-rose-200">
-              <AlertCircle className="h-4 w-4 shrink-0" />
-              <span>{regionError}</span>
-            </div>
-          )}
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-            {[
-              ...(acc.preferredRegion && !RAILWAY_REGIONS.some((r) => r.code === acc.preferredRegion)
-                ? [{ code: acc.preferredRegion, label: acc.preferredRegion }]
-                : []),
-              ...RAILWAY_REGIONS,
-            ].map((r) => {
-              const isCurrent = acc.preferredRegion === r.code;
-              const isSavingThis = regionSavingCode === r.code;
-              const meta = REGION_META[r.code];
-              return (
-                <button
-                  key={r.code}
-                  type="button"
-                  disabled={Boolean(regionSavingCode)}
-                  onClick={() => void handleRegionChange(r.code)}
-                  className={`flex items-center justify-between gap-2 rounded-2xl border px-3 py-2.5 text-right transition disabled:opacity-60 ${
-                    isCurrent
-                      ? 'border-sky-400/50 bg-sky-500/12'
-                      : 'border-white/[0.09] bg-white/[0.03] hover:border-white/25 hover:bg-white/[0.07]'
-                  }`}
-                >
-                  <span className="flex min-w-0 items-center gap-2.5">
-                    <span
-                      dir="ltr"
-                      className={`flex h-7 w-11 shrink-0 items-center justify-center rounded-lg border font-mono text-[10px] font-bold uppercase ${
-                        isCurrent
-                          ? 'border-transparent bg-sky-400 text-slate-950'
-                          : 'border-white/[0.1] bg-black/40 text-slate-200'
-                      }`}
-                    >
-                      {meta?.badge || r.code}
-                    </span>
-                    <span className="min-w-0">
-                      <span className="block truncate text-[11.5px] font-bold text-slate-50" dir="ltr">
-                        {r.label}
-                      </span>
-                      <span className="block truncate text-[10.5px] text-slate-300/70">
-                        {meta?.subtitle || `کد: ${r.code}`}
-                      </span>
-                    </span>
-                  </span>
-                  {isSavingThis ? (
-                    <RefreshCw className="h-4 w-4 shrink-0 animate-spin text-sky-400" />
-                  ) : isCurrent ? (
-                    <CheckCircle2 className="h-4 w-4 shrink-0 text-sky-400" />
-                  ) : null}
-                </button>
-              );
-            })}
-          </div>
-        </section>
-      )}
 
       {/* Services of this account */}
       <NodesView onOpenDeploy={onOpenDeploy} embedded />
 
       {sheetOpen && (
-        <ActionSheet
-          title={acc.name}
+        <AccountActionsSheet
+          acc={acc}
           onClose={() => setSheetOpen(false)}
-          items={[
-            {
-              label: 'تغییر نام اکانت',
-              onClick: () => {
-                setNameDraft(acc.name);
-                setEditingName(true);
-              },
-            },
-            { label: 'کپی توکن API', onClick: () => void handleCopyToken() },
-            ...(/trial/i.test(acc.plan)
-              ? [
-                  {
-                    label: converting
-                      ? 'در حال تبدیل…'
-                      : confirmConvert
-                        ? 'تأیید تبدیل به Free؟'
-                        : 'تبدیل به Free',
-                    disabled: converting,
-                    keepOpen: !confirmConvert,
-                    onClick: () => void handleConvertToFree(),
-                  },
-                ]
-              : []),
-            { label: 'تغییر ریجن پیش‌فرض', onClick: () => setRegionOpen(true) },
-            { label: 'مصرف منابع', onClick: () => setActiveTab('metrics') },
-            {
-              label: confirmDelete ? 'تأیید حذف اکانت از پنل؟' : 'حذف اکانت از پنل',
-              danger: true,
-              keepOpen: !confirmDelete,
-              onClick: handleDelete,
-            },
-          ]}
+          onRenameInline={() => {
+            setNameDraft(acc.name);
+            setEditingName(true);
+          }}
         />
       )}
     </div>

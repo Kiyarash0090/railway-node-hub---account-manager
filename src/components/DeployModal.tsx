@@ -20,6 +20,8 @@ import {
 } from 'lucide-react';
 import { useHubData, useHubUI, useBackHandler } from '../context/HubContext';
 import { SlidingPill } from './SlidingPill';
+import { SpeedMeter, UploadProgressBar, type SourceProgress } from './UploadProgress';
+import { registerDeployCancel } from '../utils/deployControl';
 import { normalizeGitHubRepo, extractApiError } from '../utils/githubRepo';
 import { mapWithLimitSettled } from '../utils/concurrency';
 import { RailwayServiceDomain } from '../types';
@@ -30,6 +32,9 @@ import {
   isRailwayManagedVariable,
   isSensitiveFile,
   readSourceSelection,
+  LARGE_SOURCE_WARN_BYTES,
+  MANY_FILES_WARN_COUNT,
+  MAX_SOURCE_BYTES,
   SourceEntry,
   findAndParseDockerfile,
   type DockerfileConfig,
@@ -106,6 +111,8 @@ const DeployModalInner: React.FC<DeployModalProps> = ({ isOpen, onClose }) => {
   const [sourceLabel, setSourceLabel] = useState<string>('');
   const [sourceError, setSourceError] = useState<string | null>(null);
   const [isReadingSource, setIsReadingSource] = useState<boolean>(false);
+  const [readProgress, setReadProgress] = useState<SourceProgress | null>(null);
+  const readAbortRef = useRef<AbortController | null>(null);
   // Variables read out of the picked .env, shown before the deploy runs.
   const [detectedEnv, setDetectedEnv] = useState<{ vars: Record<string, string>; fileName: string | null }>({
     vars: {},
@@ -132,7 +139,10 @@ const DeployModalInner: React.FC<DeployModalProps> = ({ isOpen, onClose }) => {
 
   /** Mirrors progress into the global deployJob so the status stays visible
    *  in the header banner. */
-  const reportPhase = (phase: string, extra?: { repo?: string; domain?: string; serviceId?: string }) => {
+  const reportPhase = (
+    phase: string,
+    extra?: { repo?: string; domain?: string; serviceId?: string; progress?: SourceProgress }
+  ) => {
     setDeployPhase(phase);
     setDeployJob((prev) => ({
       status: 'running',
@@ -140,6 +150,7 @@ const DeployModalInner: React.FC<DeployModalProps> = ({ isOpen, onClose }) => {
       repo: extra?.repo ?? prev?.repo,
       domain: extra?.domain ?? prev?.domain,
       serviceId: extra?.serviceId ?? prev?.serviceId,
+      progress: extra?.progress ?? prev?.progress,
     }));
     if (extra?.serviceId) {
       // Preserve startedAt/railwayStatus: the live poller owns those.
@@ -193,7 +204,11 @@ const DeployModalInner: React.FC<DeployModalProps> = ({ isOpen, onClose }) => {
 
   if (!isOpen) return null;
 
-  const targetProjectId = selectedProjectId || deployableProjects[0]?.id || '';
+  // A stale selectedProjectId from another account must never leak into a
+  // deploy (it would send the service to the wrong account's project).
+  const targetProjectId = deployableProjects.some((p) => p.id === selectedProjectId)
+    ? selectedProjectId
+    : deployableProjects[0]?.id || '';
   const targetProject = deployableProjects.find((p) => p.id === targetProjectId);
 
   /** Throws the first real Railway/proxy error contained in a response. */
@@ -216,7 +231,7 @@ const DeployModalInner: React.FC<DeployModalProps> = ({ isOpen, onClose }) => {
    */
   const deployFromGitHub = async (
     repoInput: string,
-    opts: { token: string; projectId: string; branch?: string; preferDefaultBranch: boolean }
+    opts: { token: string; projectId: string; projectName?: string; branch?: string; preferDefaultBranch: boolean }
   ) => {
     const repo = normalizeGitHubRepo(repoInput);
     if (!repo) {
@@ -258,6 +273,7 @@ const DeployModalInner: React.FC<DeployModalProps> = ({ isOpen, onClose }) => {
     const ghRes = await deployGitHubRepoRailway({
       token: opts.token,
       projectId: opts.projectId,
+      projectName: opts.projectName,
       repo,
       branch,
     });
@@ -367,7 +383,7 @@ const DeployModalInner: React.FC<DeployModalProps> = ({ isOpen, onClose }) => {
    */
   const runGitHubDeployFlow = async (
     repoInput: string,
-    opts: { token: string; projectId: string; branch?: string; preferDefaultBranch: boolean; port: number }
+    opts: { token: string; projectId: string; projectName?: string; branch?: string; preferDefaultBranch: boolean; port: number }
   ) => {
     reportPhase('ارسال githubRepoDeploy به ریلوی...');
     const { repo, branch, serviceId, projectId, environmentId } = await deployFromGitHub(repoInput, opts);
@@ -416,6 +432,7 @@ const DeployModalInner: React.FC<DeployModalProps> = ({ isOpen, onClose }) => {
     const res = await createServiceRailway({
       token: opts.token,
       projectId: opts.projectId,
+      projectName: opts.projectId ? undefined : opts.name,
       name: opts.name,
       image: opts.image,
       variables: opts.variables,
@@ -435,8 +452,24 @@ const DeployModalInner: React.FC<DeployModalProps> = ({ isOpen, onClose }) => {
     setIsReadingSource(true);
     setDockerfileConfig(null);
     setDockerfileApplied(false);
+    const abort = new AbortController();
+    readAbortRef.current = abort;
+    setReadProgress({ stage: 'reading', loaded: 0, total: 0, filesDone: 0, filesTotal: 0 });
     try {
-      const raw = await readSourceSelection({ kind, files, zip });
+      const raw = await readSourceSelection(
+        { kind, files, zip },
+        {
+          signal: abort.signal,
+          onProgress: (pr) =>
+            setReadProgress({
+              stage: 'reading',
+              loaded: pr.bytesDone,
+              total: pr.bytesTotal,
+              filesDone: pr.filesDone,
+              filesTotal: pr.filesTotal,
+            }),
+        }
+      );
       const entries = stripCommonRoot(raw);
       const total = entries.reduce((sum, e) => sum + (e.data ? e.data.length : 0), 0);
       if (total === 0) throw new Error('فایل یا پوشه‌ای برای آپلود پیدا نشد.');
@@ -468,6 +501,8 @@ const DeployModalInner: React.FC<DeployModalProps> = ({ isOpen, onClose }) => {
       setSourceError(err.message || 'خواندن سورس انتخاب‌شده ناموفق بود.');
     } finally {
       setIsReadingSource(false);
+      setReadProgress(null);
+      readAbortRef.current = null;
     }
   };
 
@@ -507,22 +542,44 @@ const DeployModalInner: React.FC<DeployModalProps> = ({ isOpen, onClose }) => {
     port: number;
     serviceName: string;
     envVars?: Record<string, string>;
+    signal?: AbortSignal;
+    /** Name for the auto-created project when the account has none. */
+    projectName?: string;
     /** Called as soon as Railway has created the service, so its card exists
      *  while the build runs — not only after the whole flow finishes. */
     onServiceCreated?: (info: { serviceId: string; projectId: string; environmentId: string }) => void;
   }) => {
-    reportPhase('آپلود آرشیو سورس به ریلوی...');
+    reportPhase('آپلود آرشیو سورس به ریلوی...', {
+      progress: { stage: 'uploading', loaded: 0, total: opts.archive.size },
+    });
     // Clock starts before the upload: any deployment listed afterwards belongs
     // to this run, so a previous one can never be mistaken for it.
     const startedAt = Date.now();
+    const meter = new SpeedMeter();
+    let lastReport = 0;
     const upload = await uploadRailwaySource({
       token: opts.token,
       projectId: opts.projectId,
       environmentId: opts.environmentId,
       serviceId: opts.serviceId,
       name: opts.serviceName,
+      projectName: opts.projectName,
       archive: opts.archive,
+      signal: opts.signal,
+      onProgress: (loaded, total) => {
+        const now = Date.now();
+        if (now - lastReport < 200 && loaded < total) return;
+        lastReport = now;
+        reportPhase('آپلود آرشیو سورس به ریلوی...', {
+          progress: { stage: 'uploading', loaded, total, bytesPerSec: meter.sample(loaded) },
+        });
+      },
+      onForwarding: () =>
+        reportPhase('ارسال به Railway و در انتظار پاسخ...', {
+          progress: { stage: 'forwarding', loaded: opts.archive.size, total: opts.archive.size },
+        }),
     });
+    if (upload.cancelled) throw new Error('آپلود توسط شما لغو شد.');
     if (upload.error) throw new Error(upload.error);
 
     const projectId = upload.resolvedProjectId || opts.projectId;
@@ -578,6 +635,7 @@ const DeployModalInner: React.FC<DeployModalProps> = ({ isOpen, onClose }) => {
 
     reportPhase('آپلود انجام شد؛ در انتظار بیلد و دیپلوی (INITIALIZING → BUILDING → DEPLOYING)...', {
       serviceId: serviceId || undefined,
+      progress: { stage: 'building' },
     });
     const deployment = await pollDeploymentUntilSettled({
       token: opts.token,
@@ -665,14 +723,9 @@ const DeployModalInner: React.FC<DeployModalProps> = ({ isOpen, onClose }) => {
       return;
     }
 
-    // Checked before uploading: without a real project the hub cannot record
-    // the service, so the upload would leave an orphan service on Railway.
-    if (!chosenProjectId) {
-      setErrorMsg(
-        'این اکانت روی ریلوی پروژهای ندارد. یک پروژه در داشبورد ریلوی بسازید و بعد از همگامسازی دوباره تلاش کنید.'
-      );
-      return;
-    }
+    // No project yet is fine: the server auto-creates one (named after the
+    // service) inside every deploy endpoint and returns its id, which the
+    // flows below record. The modal shows a notice about this up front.
 
     // Close the popup immediately as requested
     setIsDeploying(false);
@@ -691,9 +744,12 @@ const DeployModalInner: React.FC<DeployModalProps> = ({ isOpen, onClose }) => {
         if (chosenTab === 'cli') {
           if (!chosenSourceEntries) return;
 
+          const abort = new AbortController();
+          registerDeployCancel(() => abort.abort());
           setDeployJob({
             status: 'running',
             phase: 'ساخت آرشیو gzip از سورس انتخابی...',
+            progress: { stage: 'bundling', loaded: 0, total: selectedSourceBytes },
           });
 
           // The new service's id only exists after the upload, so its card has
@@ -703,7 +759,20 @@ const DeployModalInner: React.FC<DeployModalProps> = ({ isOpen, onClose }) => {
 
           const bundle = await buildSourceTarball(
             chosenSourceEntries,
-            collectIgnorePatterns(chosenSourceEntries)
+            collectIgnorePatterns(chosenSourceEntries),
+            {
+              signal: abort.signal,
+              onProgress: (pr) =>
+                reportPhase('ساخت آرشیو gzip از سورس انتخابی...', {
+                  progress: {
+                    stage: 'bundling',
+                    loaded: pr.bytesDone,
+                    total: pr.bytesTotal,
+                    filesDone: pr.filesDone,
+                    filesTotal: pr.filesTotal,
+                  },
+                }),
+            }
           );
 
           const flow = await runSourceDeployFlow({
@@ -714,6 +783,8 @@ const DeployModalInner: React.FC<DeployModalProps> = ({ isOpen, onClose }) => {
             port: chosenPort,
             serviceName: chosenServiceName,
             envVars,
+            signal: abort.signal,
+            projectName: chosenProjectId ? undefined : chosenServiceName || undefined,
             onServiceCreated: async ({ serviceId, projectId, environmentId }) => {
               // Show the card now, with the build running, instead of waiting
               // for the whole flow to end.
@@ -808,6 +879,7 @@ const DeployModalInner: React.FC<DeployModalProps> = ({ isOpen, onClose }) => {
           const flow = await runGitHubDeployFlow(chosenGithubRepo, {
             token: chosenAccount.token,
             projectId: chosenProjectId,
+            projectName: chosenProjectId ? undefined : chosenServiceName || undefined,
             branch: chosenGithubBranch,
             preferDefaultBranch: !chosenBranchTouched,
             port: chosenPort,
@@ -861,6 +933,7 @@ const DeployModalInner: React.FC<DeployModalProps> = ({ isOpen, onClose }) => {
           const dcRes = await deployDockerComposeRailway({
             token: chosenAccount.token,
             projectId: chosenProjectId,
+            projectName: chosenProjectId ? undefined : chosenServiceName || undefined,
             yaml: chosenComposeYaml,
           });
           throwApiError(dcRes, 'وارد کردن Docker Compose توسط ریلوی نپذیرفته شد');
@@ -962,6 +1035,8 @@ const DeployModalInner: React.FC<DeployModalProps> = ({ isOpen, onClose }) => {
           status: 'error',
           phase: err.message || 'دیپلوی ناموفق بود',
         });
+      } finally {
+        registerDeployCancel(null);
       }
     })();
   };
@@ -1083,6 +1158,19 @@ const DeployModalInner: React.FC<DeployModalProps> = ({ isOpen, onClose }) => {
                     ))
                   )}
                 </select>
+                {deployableProjects.length === 0 && (
+                  <p className="mt-1.5 rounded-xl border border-sky-400/25 bg-sky-500/[0.07] px-2.5 py-1.5 text-[11px] leading-relaxed text-sky-200">
+                    این اکانت هنوز پروژه‌ای ندارد؛ هنگام دیپلوی یک پروژه
+                    {serviceName.trim() ? (
+                      <>
+                        {' '}با نام <span className="font-mono font-bold" dir="ltr">{serviceName.trim()}</span>
+                      </>
+                    ) : (
+                      ' به‌صورت خودکار'
+                    )}{' '}
+                    ساخته می‌شود و سرویس داخل آن قرار می‌گیرد.
+                  </p>
+                )}
               </div>
             </div>
 
@@ -1332,6 +1420,13 @@ const DeployModalInner: React.FC<DeployModalProps> = ({ isOpen, onClose }) => {
                   )}
                 </button>
 
+                {isReadingSource && readProgress && (
+                  <UploadProgressBar
+                    progress={readProgress}
+                    onCancel={() => readAbortRef.current?.abort()}
+                  />
+                )}
+
                 {sourceEntries && (
                   <div className="grid grid-cols-3 gap-2 text-center">
                     <div className="glass-lite rounded-xl px-2 py-1.5">
@@ -1350,6 +1445,20 @@ const DeployModalInner: React.FC<DeployModalProps> = ({ isOpen, onClose }) => {
                     </div>
                   </div>
                 )}
+
+                {sourceEntries &&
+                  (selectedSourceBytes > LARGE_SOURCE_WARN_BYTES ||
+                    sourceEntries.filter((e) => !e.directory).length > MANY_FILES_WARN_COUNT) && (
+                    <div className="flex items-start gap-2 rounded-xl bg-amber-500/10 border border-amber-400/30 p-2.5 text-[11px] text-amber-300">
+                      <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                      <span className="leading-relaxed">
+                        سورس بزرگی انتخاب شده ({formatBytes(selectedSourceBytes)} ·{' '}
+                        {sourceEntries.filter((e) => !e.directory).length.toLocaleString('fa-IR')} فایل).
+                        آپلود آن بسته به سرعت اینترنت ممکن است چند دقیقه طول بکشد؛ سقف مجاز سورس{' '}
+                        {formatBytes(MAX_SOURCE_BYTES)} است. پوشه‌های dist/build/node_modules خودکار حذف می‌شوند.
+                      </span>
+                    </div>
+                  )}
 
                 {detectedEnv.fileName && (
                   <div className="rounded-xl border border-emerald-400/30 bg-emerald-500/10 p-2.5 space-y-1.5">

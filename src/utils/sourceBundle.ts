@@ -199,14 +199,37 @@ function makeHeader(fullName: string, size: number, mtime: number, isDirectory: 
   return header;
 }
 
-function gzipBytes(bytes: Uint8Array): Promise<Blob> {
+async function gzipBlob(
+  blob: Blob,
+  onProgress?: (compressedBytes: number) => void,
+  signal?: AbortSignal
+): Promise<Blob> {
   if (typeof CompressionStream === 'undefined') {
     throw new Error('مرورگر شما از فشرده‌سازی gzip پشتیبانی نمی‌کند؛ از Chrome، Edge یا Firefox جدید استفاده کنید.');
   }
-  const stream = new Blob([bytes as unknown as BlobPart])
-    .stream()
-    .pipeThrough(new CompressionStream('gzip'));
-  return new Response(stream).blob();
+  const stream = blob.stream().pipeThrough(new CompressionStream('gzip'));
+  const reader = stream.getReader();
+  const parts: BlobPart[] = [];
+  let compressed = 0;
+  for (;;) {
+    if (signal?.aborted) {
+      await reader.cancel().catch(() => {});
+      throw new Error('آماده‌سازی سورس لغو شد.');
+    }
+    const { done, value } = await reader.read();
+    if (done) break;
+    parts.push(value as unknown as BlobPart);
+    compressed += value.byteLength;
+    onProgress?.(compressed);
+  }
+  return new Blob(parts, { type: 'application/gzip' });
+}
+
+export interface BundleProgress {
+  filesDone: number;
+  filesTotal: number;
+  bytesDone: number;
+  bytesTotal: number;
 }
 
 export interface BundledSource {
@@ -223,7 +246,8 @@ export interface BundledSource {
  */
 export async function buildSourceTarball(
   entries: SourceEntry[],
-  ignorePatterns: string[] = []
+  ignorePatterns: string[] = [],
+  opts: { onProgress?: (progress: BundleProgress) => void; signal?: AbortSignal } = {}
 ): Promise<BundledSource> {
   const matcher = new IgnoreMatcher(ignorePatterns);
   let skippedCount = 0;
@@ -262,30 +286,45 @@ export async function buildSourceTarball(
       .map((entry) => ({ path: entry.path, data: entry.data, directory: false })),
   ];
 
-  const totalSize = ordered.reduce(
-    (sum, entry) => sum + BLOCK + (entry.data ? Math.ceil(entry.data.length / BLOCK) * BLOCK : 0),
-    0
-  );
-  const tar = new Uint8Array(totalSize + BLOCK * 2);
+  // Assemble the tar as Blob parts referencing the entry bytes directly —
+  // no second full-size copy of the archive in tab memory (the old code
+  // allocated a tar Uint8Array the size of the whole source, then copied
+  // every file into it). Chunked with yields so many-file folders keep the
+  // tab responsive and the progress bar moving.
+  const filesTotal = ordered.filter((entry) => !entry.directory).length;
+  const bytesTotal = ordered.reduce((sum, e) => sum + (e.data ? e.data.length : 0), 0);
+  const parts: BlobPart[] = [];
+  const padding = new Uint8Array(BLOCK);
   const mtime = Math.floor(Date.now() / 1000);
-  let offset = 0;
   let sourceBytes = 0;
+  let filesDone = 0;
+  let sinceYield = 0;
 
   for (const entry of ordered) {
+    if (opts.signal?.aborted) throw new Error('آماده‌سازی سورس لغو شد.');
     const name = entry.directory ? `./${entry.path}/` : `./${entry.path}`;
     const size = entry.data ? entry.data.length : 0;
-    tar.set(makeHeader(name, size, mtime, entry.directory), offset);
-    offset += BLOCK;
+    parts.push(makeHeader(name, size, mtime, entry.directory) as unknown as BlobPart);
     if (entry.data) {
-      tar.set(entry.data, offset);
-      offset += Math.ceil(size / BLOCK) * BLOCK;
+      parts.push(entry.data as unknown as BlobPart);
+      const pad = (BLOCK - (size % BLOCK)) % BLOCK;
+      if (pad) parts.push(padding.subarray(0, pad) as unknown as BlobPart);
       sourceBytes += size;
     }
+    if (!entry.directory) filesDone++;
+    sinceYield += BLOCK + size;
+    if (sinceYield >= 8 * 1024 * 1024 || filesDone % 200 === 0) {
+      sinceYield = 0;
+      opts.onProgress?.({ filesDone, filesTotal, bytesDone: sourceBytes, bytesTotal });
+      await new Promise((r) => setTimeout(r, 0));
+    }
   }
+  parts.push(new Uint8Array(BLOCK * 2) as unknown as BlobPart);
+  opts.onProgress?.({ filesDone, filesTotal, bytesDone: sourceBytes, bytesTotal });
 
   return {
-    blob: await gzipBytes(tar),
-    fileCount: ordered.filter((entry) => !entry.directory).length,
+    blob: await gzipBlob(new Blob(parts), undefined, opts.signal),
+    fileCount: filesTotal,
     sourceBytes,
     skippedCount,
   };

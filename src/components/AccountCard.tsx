@@ -1,6 +1,8 @@
-import React from 'react';
+import React, { useState } from 'react';
+import { MoreHorizontal } from 'lucide-react';
 import type { RailwayAccount } from '../types';
 import { accountDotTone, CreditBar, StatusDot } from './glass';
+import { AccountActionsSheet } from './AccountActions';
 
 interface AccountCardProps {
   acc: RailwayAccount;
@@ -10,8 +12,11 @@ interface AccountCardProps {
 }
 
 /** Minimal glass account card: status dot, name, plan, credit + bar, and a
- *  quiet service-count line. Everything else lives in the account detail. */
+ *  quiet service-count line. The ⋯ button opens the same account actions
+ *  sheet as the detail page (rename, copy token, convert, region, delete)
+ *  without navigating into the account. */
 export const AccountCard = React.memo<AccountCardProps>(({ acc, serviceCount, idx = 0, onOpen }) => {
+  const [sheetOpen, setSheetOpen] = useState(false);
   const depleted = acc.creditRemaining <= 0;
   const low = !depleted && acc.creditRemaining < 0.5;
   const trialLabel =
@@ -20,11 +25,18 @@ export const AccountCard = React.memo<AccountCardProps>(({ acc, serviceCount, id
       : acc.plan;
 
   return (
-    <button
-      type="button"
+    <div
+      role="button"
+      tabIndex={0}
       onClick={() => onOpen(acc.id)}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onOpen(acc.id);
+        }
+      }}
       style={{ animationDelay: `${Math.min(idx * 40, 320)}ms` }}
-      className="glass-lite glass-lite-hover item-enter w-full rounded-[22px] p-4 text-right"
+      className="glass-lite glass-lite-hover item-enter w-full cursor-pointer rounded-[22px] p-4 text-right"
     >
       <div className="flex items-center gap-2.5">
         <StatusDot tone={accountDotTone(acc)} />
@@ -33,7 +45,20 @@ export const AccountCard = React.memo<AccountCardProps>(({ acc, serviceCount, id
         >
           {acc.name}
         </span>
-        <span className="chip-plan">{trialLabel}</span>
+        <span className="chip-plan shrink-0">{trialLabel}</span>
+        <button
+          type="button"
+          aria-label="گزینه‌های اکانت"
+          title="گزینه‌های اکانت"
+          onClick={(e) => {
+            e.stopPropagation();
+            setSheetOpen(true);
+          }}
+          onKeyDown={(e) => e.stopPropagation()}
+          className="btn-glass flex h-8 w-8 shrink-0 items-center justify-center rounded-full btn-press"
+        >
+          <MoreHorizontal className="h-4 w-4" />
+        </button>
       </div>
 
       <div className="mt-3 flex items-baseline justify-between">
@@ -63,6 +88,7 @@ export const AccountCard = React.memo<AccountCardProps>(({ acc, serviceCount, id
           <span className="min-w-0 truncate">· {acc.tags.join(' · ')}</span>
         )}
       </div>
-    </button>
+      {sheetOpen && <AccountActionsSheet acc={acc} onClose={() => setSheetOpen(false)} />}
+    </div>
   );
 });

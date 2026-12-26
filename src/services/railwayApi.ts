@@ -2,7 +2,7 @@
  * Railway API integration helper
  * Connects to the server-side proxy which interfaces with Railway's GraphQL API
  */
-import { apiFetch as fetch } from './authApi';
+import { apiFetch as fetch, clearStoredToken, getStoredToken } from './authApi';
 
 export interface ValidateTokenResponse {
   valid: boolean;
@@ -164,6 +164,8 @@ export async function deleteRailwayProject(token: string, projectId: string) {
 export async function deployGitHubRepoRailway(params: {
   token: string;
   projectId: string;
+  /** Name for the auto-created project when the account has none. */
+  projectName?: string;
   repo: string;
   branch?: string;
   environmentId?: string;
@@ -197,6 +199,7 @@ export async function getGitHubRepoInfo(params: { token: string; repo: string })
 export async function deployDockerComposeRailway(params: {
   token: string;
   projectId: string;
+  projectName?: string;
   environmentId?: string;
   yaml: string;
 }) {
@@ -224,12 +227,23 @@ export interface SourceUploadResult {
   resolvedEnvironmentId?: string;
   error?: string;
   httpStatus?: number;
+  /** The user cancelled the upload; not a failure to report as an error. */
+  cancelled?: boolean;
 }
 
 /**
  * Uploads a locally built source archive (gzipped tar) so Railway builds and
  * deploys it with no GitHub repo involved. The archive is forwarded raw to
  * backboard's /up endpoint — the token goes in a header, not the URL.
+ *
+ * XHR instead of fetch: fetch still cannot report upload progress, and for a
+ * 100MB archive on a slow uplink the user needs a real bar (bytes sent /
+ * total), speed and a working cancel. The hub streams the body straight to
+ * Railway with backpressure, so bytes leaving the browser track bytes
+ * reaching Railway closely; once everything is sent, `onForwarding` fires
+ * and the remaining wait (Railway accepting + queueing the build) is
+ * indeterminate. Aborting `signal` aborts the XHR, which drops the hub
+ * connection and in turn the hub's upstream request.
  */
 export async function uploadRailwaySource(params: {
   token: string;
@@ -239,48 +253,91 @@ export async function uploadRailwaySource(params: {
   message?: string;
   /** Applied after the upload — /up names the service itself. */
   name?: string;
+  /** Name for the auto-created project when the account has none. */
+  projectName?: string;
   archive: Blob;
+  onProgress?: (loaded: number, total: number) => void;
+  onForwarding?: () => void;
+  signal?: AbortSignal;
 }): Promise<SourceUploadResult> {
-  try {
-    const query = new URLSearchParams({ projectId: params.projectId });
-    if (params.environmentId) query.set('environmentId', params.environmentId);
-    if (params.serviceId) query.set('serviceId', params.serviceId);
-    if (params.message) query.set('message', params.message);
-    if (params.name) query.set('name', params.name);
+  const query = new URLSearchParams({ projectId: params.projectId });
+  if (params.environmentId) query.set('environmentId', params.environmentId);
+  if (params.serviceId) query.set('serviceId', params.serviceId);
+  if (params.message) query.set('message', params.message);
+  if (params.name) query.set('name', params.name);
+  if (params.projectName) query.set('projectName', params.projectName);
 
-    const res = await fetch(`/api/railway/deploy/source-upload?${query.toString()}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/gzip',
-        'x-railway-token': params.token.trim(),
-      },
-      body: params.archive,
-    });
-    const raw = await res.text();
-    let data: any = null;
-    try {
-      data = raw ? JSON.parse(raw) : null;
-    } catch {
-      // A non-JSON body (proxy 502/HTML) must still surface as a real error,
-      // not as a JSON parse message.
-      data = null;
+  return new Promise<SourceUploadResult>((resolve) => {
+    if (params.signal?.aborted) {
+      resolve({ error: 'آپلود لغو شد.', cancelled: true });
+      return;
     }
-    if (!data || typeof data !== 'object') {
-      return {
-        error: `پاسخ نامعتبر از سرور (HTTP ${res.status}). دوباره تلاش کنید.`,
-        httpStatus: res.status,
-      };
+    const xhr = new XMLHttpRequest();
+    let settled = false;
+    const finish = (result: SourceUploadResult) => {
+      if (settled) return;
+      settled = true;
+      params.signal?.removeEventListener('abort', onAbort);
+      resolve(result);
+    };
+    const onAbort = () => {
+      xhr.abort();
+      finish({ error: 'آپلود لغو شد.', cancelled: true });
+    };
+    params.signal?.addEventListener('abort', onAbort);
+
+    xhr.open('POST', `/api/railway/deploy/source-upload?${query.toString()}`);
+    xhr.withCredentials = true;
+    // Same ceiling apiFetch gives this route: a slow 200MB upload is
+    // legitimate and must not be cut off client-side.
+    xhr.timeout = 600_000;
+    xhr.setRequestHeader('Content-Type', 'application/gzip');
+    xhr.setRequestHeader('x-railway-token', params.token.trim());
+    const hubToken = getStoredToken();
+    if (hubToken) {
+      xhr.setRequestHeader('Authorization', `Bearer ${hubToken}`);
+      xhr.setRequestHeader('x-hub-token', hubToken);
     }
-    data.httpStatus = res.status;
-    return data;
-  } catch (err: any) {
-    return { error: err.message || 'آپلود سورس به ریلوی ناموفق بود' };
-  }
+
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) params.onProgress?.(e.loaded, e.total);
+    };
+    xhr.upload.onload = () => params.onForwarding?.();
+    xhr.onload = () => {
+      // Mirror apiFetch: a 401 here means OUR session expired.
+      if (xhr.status === 401) {
+        clearStoredToken();
+        window.dispatchEvent(new CustomEvent('hub:session_expired'));
+      }
+      let data: any = null;
+      try {
+        data = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+      } catch {
+        data = null;
+      }
+      if (!data || typeof data !== 'object') {
+        finish({
+          error: `پاسخ نامعتبر از سرور (HTTP ${xhr.status}). دوباره تلاش کنید.`,
+          httpStatus: xhr.status,
+        });
+        return;
+      }
+      data.httpStatus = xhr.status;
+      finish(data);
+    };
+    xhr.onerror = () => finish({ error: 'آپلود سورس به ریلوی ناموفق بود (خطای شبکه).' });
+    xhr.ontimeout = () =>
+      finish({ error: 'آپلود بیش از حد طول کشید و متوقف شد. اتصال اینترنت را بررسی و دوباره تلاش کنید.' });
+    xhr.onabort = () => finish({ error: 'آپلود لغو شد.', cancelled: true });
+    xhr.send(params.archive);
+  });
 }
 
 export async function createServiceRailway(params: {
   token: string;
   projectId: string;
+  /** Name for the auto-created project when the account has none. */
+  projectName?: string;
   name: string;
   icon?: string;
   image?: string;

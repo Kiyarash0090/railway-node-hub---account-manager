@@ -1134,7 +1134,8 @@ async function startServer() {
     inputProjectId?: string,
     inputWorkspaceId?: string,
     skipAutoCreate = false,
-    knownEnvironmentId?: string
+    knownEnvironmentId?: string,
+    autoProjectName?: string
   ) {
     // Skip-if-UUID: when the caller already supplied the project AND a real
     // environment UUID, the me→workspaces→projects→environments enumeration
@@ -1257,7 +1258,11 @@ async function startServer() {
           variables: {
             input: {
               workspaceId: resolvedWorkspaceId,
-              name: 'Hub-Auto-Project',
+              name:
+                String(autoProjectName || '')
+                  .trim()
+                  .replace(/[^\w\- ]+/g, '')
+                  .slice(0, 60) || 'Hub-Auto-Project',
             },
           },
         }),
@@ -1320,7 +1325,7 @@ async function startServer() {
   // Creates a fresh project for a deploy whose requested project no longer
   // exists on Railway, so the deploy can proceed instead of erroring out.
   // Quota is checked first so the plan's limit surfaces as a readable error.
-  async function createReplacementProject(token: string, wsId: string): Promise<
+  async function createReplacementProject(token: string, wsId: string, projectName?: string): Promise<
     | { ok: true; projectId: string; environmentId: string }
     | { ok: false; error: string; code: string }
   > {
@@ -1364,7 +1369,11 @@ async function startServer() {
           variables: {
             input: {
               workspaceId: wsId,
-              name: 'Hub-Auto-Project',
+              name:
+                String(projectName || '')
+                  .trim()
+                  .replace(/[^\w\- ]+/g, '')
+                  .slice(0, 60) || 'Hub-Auto-Project',
               description: 'Created automatically during deploy — the requested project no longer exists',
             },
           },
@@ -1501,7 +1510,7 @@ async function startServer() {
   // GitHub Repo Deploy Proxy
   app.post('/api/railway/deploy/github', async (req, res) => {
     try {
-      const { token, projectId, repo, branch = 'main', environmentId } = req.body;
+      const { token, projectId, projectName, repo, branch = 'main', environmentId } = req.body;
       if (!token || !repo) return res.status(400).json({ error: 'Token and repo are required' });
 
       // Railway's GitHubRepoDeployInput only understands bare `owner/repo`,
@@ -1514,7 +1523,7 @@ async function startServer() {
         });
       }
 
-      const targets = await resolveRailwayTargetIds(token, projectId);
+      const targets = await resolveRailwayTargetIds(token, projectId, undefined, false, undefined, projectName);
       let realProjId = targets.projectId;
       let realEnvId = environmentId || targets.environmentId;
 
@@ -1523,7 +1532,7 @@ async function startServer() {
       // existing project. (Any environmentId from the old project is invalid
       // on the new one, so it is replaced with the new project's environment.)
       if (projectId && targets.requestedProjectMissing) {
-        const replacement = await createReplacementProject(token, targets.workspaceId);
+        const replacement = await createReplacementProject(token, targets.workspaceId, projectName);
         if (!replacement.ok) {
           return res.status(403).json({ error: replacement.error, code: replacement.code });
         }
@@ -1645,10 +1654,10 @@ async function startServer() {
   // Docker Compose Import Proxy
   app.post('/api/railway/deploy/docker-compose', async (req, res) => {
     try {
-      const { token, projectId, environmentId, yaml } = req.body;
+      const { token, projectId, projectName, environmentId, yaml } = req.body;
       if (!token || !yaml) return res.status(400).json({ error: 'Token and YAML content are required' });
 
-      const targets = await resolveRailwayTargetIds(token, projectId);
+      const targets = await resolveRailwayTargetIds(token, projectId, undefined, false, undefined, projectName);
       let realProjId = targets.projectId;
       // Older clients sent the literal string 'production' here; always resolve
       // the real environment UUID server-side instead of trusting the input.
@@ -1658,7 +1667,7 @@ async function startServer() {
       // Requested project is gone from Railway → import into a fresh project
       // created for this deploy (the old project's environment doesn't apply).
       if (projectId && targets.requestedProjectMissing) {
-        const replacement = await createReplacementProject(token, targets.workspaceId);
+        const replacement = await createReplacementProject(token, targets.workspaceId, projectName);
         if (!replacement.ok) {
           return res.status(403).json({ error: replacement.error, code: replacement.code });
         }
@@ -1705,17 +1714,17 @@ async function startServer() {
   // Service Create / Docker Image Registry Deploy Proxy
   app.post('/api/railway/deploy/service-create', async (req, res) => {
     try {
-      const { token, projectId, environmentId, name, icon, image, variables } = req.body;
+      const { token, projectId, projectName, environmentId, name, icon, image, variables } = req.body;
       if (!token) return res.status(400).json({ error: 'Token is required' });
 
-      const targets = await resolveRailwayTargetIds(token, projectId);
+      const targets = await resolveRailwayTargetIds(token, projectId, undefined, false, undefined, projectName);
       let realProjId = targets.projectId;
       let realEnvId = environmentId || targets.environmentId;
 
       // Requested project is gone from Railway → create a fresh project for
       // this service instead of failing (old environmentId doesn't apply).
       if (projectId && targets.requestedProjectMissing) {
-        const replacement = await createReplacementProject(token, targets.workspaceId);
+        const replacement = await createReplacementProject(token, targets.workspaceId, projectName);
         if (!replacement.ok) {
           return res.status(403).json({ error: replacement.error, code: replacement.code });
         }
@@ -1808,6 +1817,7 @@ async function startServer() {
         const serviceId = String(req.query.serviceId || '').trim();
         const message = String(req.query.message || '').trim();
         const name = String(req.query.name || '').trim();
+        const projectName = String(req.query.projectName || '').trim();
 
         if (!token) {
           return rejectAfterDrain(400, { error: 'توکن اکانت ریلوی ارسال نشده است.' });
@@ -1831,14 +1841,14 @@ async function startServer() {
           });
         }
 
-        const targets = await resolveRailwayTargetIds(token, projectId);
+        const targets = await resolveRailwayTargetIds(token, projectId, undefined, false, undefined, projectName);
         let realProjId = targets.projectId;
         let realEnvId = environmentId || targets.environmentId;
 
         // Same recovery path as the other deploy endpoints: a stale project id
         // means a replacement project has to be created first.
         if (projectId && targets.requestedProjectMissing) {
-          const replacement = await createReplacementProject(token, targets.workspaceId);
+          const replacement = await createReplacementProject(token, targets.workspaceId, projectName);
           if (!replacement.ok) {
             return rejectAfterDrain(403, { error: replacement.error, code: replacement.code });
           }
@@ -1849,7 +1859,7 @@ async function startServer() {
         if (!realProjId) {
           return rejectAfterDrain(400, {
             error:
-              'پروژهای روی ریلوی برای این اکانت پیدا نشد. یک پروژه در داشبورد ریلوی بسازید و بعد همگامسازی (Sync) کنید.',
+              'ساخت خودکار پروژه روی ریلوی ناموفق بود. محدودیت پلن اکانت را بررسی کنید یا یک پروژه در داشبورد ریلوی بسازید و همگام‌سازی کنید.',
             code: 'NO_PROJECT',
           });
         }
@@ -1864,10 +1874,18 @@ async function startServer() {
         if (message) params.set('message', message);
         const upUrl = `https://backboard.railway.app/project/${realProjId}/environment/${realEnvId}/up?${params.toString()}`;
 
+        // Client cancel/disconnect must abort the Railway upload too.
+        const upstreamAbort = new AbortController();
+        const onClientClose = () => upstreamAbort.abort();
+        req.on('aborted', onClientClose);
+        res.on('close', () => {
+          if (!res.writableEnded) upstreamAbort.abort();
+        });
         const { response } = await forwardArchiveStream(req, {
           url: upUrl,
           token,
           contentLength,
+          signal: upstreamAbort.signal,
         });
 
         // UpResponse is camelCase: { deploymentId, url, logsUrl, deploymentDomain }.

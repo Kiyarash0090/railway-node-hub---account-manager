@@ -1,9 +1,8 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { ArrowUpRight, Plus, RefreshCw, Server } from 'lucide-react';
 import { useHubData, useHubUI, useHubLogs } from '../context/HubContext';
-import { AccountCard } from './AccountCard';
-import { accountServices, CountUp, CreditBar, StatusDot } from './glass';
-import type { RailwayAccount, RailwayService } from '../types';
+import { accountDotTone, accountServices, CountUp, CreditBar, StatusDot } from './glass';
+import { domainLabel, type RailwayAccount, type RailwayProject, type RailwayService } from '../types';
 
 interface AttentionItem {
   key: string;
@@ -28,7 +27,7 @@ export const HomeView: React.FC<{ onOpenAddAccount: () => void }> = ({ onOpenAdd
     restartService,
     startService,
   } = useHubData();
-  const { setActiveAccountId, setActiveTab } = useHubUI();
+  const { setActiveAccountId, setActiveTab, setPendingProjectId } = useHubUI();
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
   const openAccount = useCallback(
@@ -104,8 +103,41 @@ export const HomeView: React.FC<{ onOpenAddAccount: () => void }> = ({ onOpenAdd
   }, [accounts, openAccount, restartService, startService]);
 
   const lowestCredit = useMemo(
-    () => [...accounts].sort((a, b) => a.creditRemaining - b.creditRemaining).slice(0, 6),
+    () => [...accounts].sort((a, b) => a.creditRemaining - b.creditRemaining).slice(0, 10),
     [accounts]
+  );
+
+  /** Active projects: at least one online (healthy) service. */
+  const activeProjects = useMemo(() => {
+    const rows: {
+      acc: RailwayAccount;
+      project: RailwayProject;
+      healthy: number;
+      total: number;
+      domain: string | null;
+    }[] = [];
+    for (const acc of accounts) {
+      for (const project of acc.projects || []) {
+        if (project.isDeletedOnRailway) continue;
+        const services = project.services || [];
+        const healthy = services.filter((srv) => srv.status === 'healthy').length;
+        if (healthy === 0) continue;
+        const domain =
+          services.flatMap((srv) => srv.domains || []).map(domainLabel).find(Boolean) || null;
+        rows.push({ acc, project, healthy, total: services.length, domain });
+      }
+    }
+    rows.sort((a, b) => b.healthy - a.healthy || a.project.name.localeCompare(b.project.name));
+    return rows;
+  }, [accounts]);
+
+  const openProject = useCallback(
+    (accId: string, projectId: string) => {
+      setActiveAccountId(accId);
+      setPendingProjectId(projectId);
+      setActiveTab('account');
+    },
+    [setActiveAccountId, setActiveTab, setPendingProjectId]
   );
 
   const recentAlerts = useMemo(() => [...alerts].slice(-3).reverse(), [alerts]);
@@ -246,7 +278,7 @@ export const HomeView: React.FC<{ onOpenAddAccount: () => void }> = ({ onOpenAdd
         </section>
       )}
 
-      {/* Lowest credit accounts */}
+      {/* Lowest credit accounts — compact horizontal strip */}
       <section>
         <div className="flex items-center justify-between px-1 pb-2.5">
           <h2 className="text-[13px] font-bold text-slate-200">کم‌اعتبارترین اکانت‌ها</h2>
@@ -258,17 +290,112 @@ export const HomeView: React.FC<{ onOpenAddAccount: () => void }> = ({ onOpenAdd
             همه اکانت‌ها
           </button>
         </div>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          {lowestCredit.map((acc, idx) => (
-            <AccountCard
-              key={acc.id}
-              acc={acc}
-              idx={idx}
-              serviceCount={serviceCountByAccount.get(acc.id) || 0}
-              onOpen={openAccount}
-            />
-          ))}
+        <div className="-mx-1 flex snap-x snap-mandatory gap-2.5 overflow-x-auto px-1 pb-1.5 no-scrollbar">
+          {lowestCredit.map((acc) => {
+            const depleted = acc.creditRemaining <= 0;
+            const low = !depleted && acc.creditRemaining < 0.5;
+            const trialLabel =
+              acc.isTrialing && typeof acc.trialDaysRemaining === 'number'
+                ? `Trial · ${acc.trialDaysRemaining} روز`
+                : acc.plan;
+            return (
+              <button
+                key={acc.id}
+                type="button"
+                onClick={() => openAccount(acc.id)}
+                className="glass-lite glass-lite-hover w-[168px] shrink-0 snap-start rounded-[18px] p-3 text-right btn-press"
+              >
+                <span className="flex items-center gap-1.5">
+                  <StatusDot tone={accountDotTone(acc)} />
+                  <span
+                    className={`min-w-0 flex-1 truncate text-[12.5px] font-bold ${depleted ? 'text-rose-200' : 'text-slate-50'}`}
+                  >
+                    {acc.name}
+                  </span>
+                </span>
+                <span className="mt-1 block text-[10px] text-slate-300/65">{trialLabel}</span>
+                <span
+                  className={`mt-1.5 block font-mono text-[15px] font-extrabold tabular-nums ${
+                    depleted ? 'text-rose-400' : low ? 'text-amber-300' : 'text-slate-50'
+                  }`}
+                >
+                  ${acc.creditRemaining.toFixed(2)}
+                  <span className="text-[10px] font-normal text-slate-300/60"> / ${acc.creditLimit}</span>
+                </span>
+                <span className="mt-1.5 block">
+                  <CreditBar remaining={acc.creditRemaining} limit={acc.creditLimit} />
+                </span>
+              </button>
+            );
+          })}
         </div>
+      </section>
+
+      {/* Active projects */}
+      <section>
+        <div className="flex items-center justify-between px-1 pb-2.5">
+          <h2 className="text-[13px] font-bold text-slate-200">
+            پروژه‌های فعال
+            {activeProjects.length > 0 && (
+              <span className="font-normal text-slate-300/60"> · {activeProjects.length} پروژه</span>
+            )}
+          </h2>
+          {activeProjects.length > 9 && (
+            <button
+              type="button"
+              onClick={() => {
+                setActiveAccountId('all');
+                setActiveTab('account');
+              }}
+              className="text-[12px] font-semibold text-sky-400 transition hover:text-sky-300"
+            >
+              مشاهده همه
+            </button>
+          )}
+        </div>
+        {activeProjects.length === 0 ? (
+          <div className="glass-lite rounded-[20px] p-5 text-center text-[12px] text-slate-300/75">
+            پروژه فعالی نیست؛ سرویس آنلاینی روی اکانت‌ها پیدا نشد.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            {activeProjects.slice(0, 9).map(({ acc, project, healthy, total, domain }) => (
+              <button
+                key={`${acc.id}-${project.id}`}
+                type="button"
+                onClick={() => openProject(acc.id, project.id)}
+                className="glass-lite glass-lite-hover rounded-[22px] p-4 text-right btn-press"
+              >
+                <span className="flex items-center gap-2.5">
+                  <StatusDot tone="ok" />
+                  <span className="min-w-0 flex-1 truncate text-[14.5px] font-bold text-slate-50" dir="auto">
+                    {project.name}
+                  </span>
+                  <span className="chip-plan shrink-0">
+                    {healthy}/{total} آنلاین
+                  </span>
+                </span>
+                <span className="mt-2.5 block truncate text-[11.5px] text-slate-300/70">
+                  اکانت {acc.name}
+                  {domain ? (
+                    <>
+                      {' · '}
+                      <span className="font-mono" dir="ltr">
+                        {domain}
+                      </span>
+                    </>
+                  ) : null}
+                </span>
+                <span className="mt-1 block truncate text-[11px] text-slate-300/55">
+                  {(project.services || [])
+                    .filter((srv) => srv.status === 'healthy')
+                    .map((srv) => srv.name)
+                    .join(' · ')}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
       </section>
 
       {/* Recent in-app alerts (persisted by monitor/actions) */}

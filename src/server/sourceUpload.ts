@@ -81,6 +81,10 @@ export async function forwardArchiveStream(
     contentLength: number | null;
     maxBytes?: number;
     fetchImpl?: typeof fetch;
+    /** Client disconnect / cancel: aborts the upstream request too, so a
+     *  cancelled upload does not keep streaming to Railway (and does not
+     *  deploy after the user cancelled). */
+    signal?: AbortSignal;
   }
 ): Promise<ForwardResult> {
   const maxBytes = opts.maxBytes ?? MAX_SOURCE_UPLOAD_BYTES;
@@ -129,6 +133,7 @@ export async function forwardArchiveStream(
       method: 'POST',
       headers,
       body: counted() as unknown as BodyInit,
+      signal: opts.signal,
       // undici requires duplex:'half' for stream/async-iterable bodies.
       duplex: 'half',
     } as RequestInit);

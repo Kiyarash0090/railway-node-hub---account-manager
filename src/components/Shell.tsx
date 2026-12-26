@@ -19,6 +19,8 @@ import { useDelayedUnmount } from '../hooks/useDelayedUnmount';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { PWAInstallButton } from './PWAInstallButton';
 import { CountUp, CreditBar } from './glass';
+import { UploadProgressBar } from './UploadProgress';
+import { cancelActiveDeploy } from '../utils/deployControl';
 
 export const NAV_ITEMS: { id: HubTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: 'home', label: 'خانه', icon: Home },
@@ -147,13 +149,12 @@ export const Sidebar: React.FC = () => {
 
 interface TopbarProps {
   onOpenAddAccount: () => void;
-  onOpenDeploy: () => void;
   onOpenSearch: () => void;
 }
 
-/** Sticky glass topbar: account switcher, global search, sync, deploy.
- *  Also owns the persistent deploy-status banner. */
-export const Topbar: React.FC<TopbarProps> = ({ onOpenAddAccount, onOpenDeploy, onOpenSearch }) => {
+/** Sticky glass topbar: account switcher, global search, sync.
+ *  Also owns the persistent deploy-status banner (with upload progress). */
+export const Topbar: React.FC<TopbarProps> = ({ onOpenAddAccount, onOpenSearch }) => {
   const {
     accounts,
     activeAccount,
@@ -460,14 +461,6 @@ export const Topbar: React.FC<TopbarProps> = ({ onOpenAddAccount, onOpenDeploy, 
             <RefreshCw className={`h-4 w-4 ${isSyncingProjects ? 'animate-spin text-sky-400' : ''}`} />
           </button>
 
-          <button
-            type="button"
-            onClick={onOpenDeploy}
-            className="btn-glass-primary flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-xs font-bold"
-          >
-            <Plus className="h-4 w-4" />
-            <span className="hidden sm:inline">دیپلوی</span>
-          </button>
         </div>
       </header>
 
@@ -512,6 +505,19 @@ export const Topbar: React.FC<TopbarProps> = ({ onOpenAddAccount, onOpenDeploy, 
               <X className="h-3.5 w-3.5" />
             </button>
           </div>
+          {displayedDeployJob.status === 'running' && displayedDeployJob.progress && (
+            <div className="mt-1.5 rounded-[20px] px-3.5 py-2.5 surface-bar">
+              <UploadProgressBar
+                compact
+                progress={displayedDeployJob.progress}
+                onCancel={
+                  displayedDeployJob.progress.stage === 'building'
+                    ? undefined
+                    : () => cancelActiveDeploy()
+                }
+              />
+            </div>
+          )}
         </div>
       )}
     </div>

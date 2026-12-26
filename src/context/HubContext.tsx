@@ -22,6 +22,9 @@ import { notifyTelegram } from '../services/telegramApi';
 export interface DeployJobState {
   status: 'running' | 'success' | 'error';
   phase: string;
+  /** Live source-upload progress for the banner bar (reading/bundling/
+   *  uploading/forwarding/building). Cleared when the job settles. */
+  progress?: import('../components/UploadProgress').SourceProgress;
   repo?: string;
   domain?: string;
   /** Railway serviceId the job is about. */
@@ -333,6 +336,10 @@ interface HubUIContextType {
   /** Derived badge flag for the mobile tab bar, kept here (a boolean that
    *  flips rarely) so the tab bar need not subscribe to account syncs. */
   hasLowCreditAccount: boolean;
+  /** Deep-link target: Home project cards set this; NodesView selects the
+   *  project as soon as it appears in its list, then clears it. */
+  pendingProjectId: string | null;
+  setPendingProjectId: (id: string | null) => void;
 }
 
 interface HubLogsContextType {
@@ -405,6 +412,7 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const tabHistoryRef = useRef<HubTab[]>([]);
   const backHandlersRef = useRef<Array<() => boolean | void>>([]);
   const [showExitToast, setShowExitToast] = useState(false);
+  const [pendingProjectId, setPendingProjectId] = useState<string | null>(null);
 
   const registerBackHandler = useCallback((handler: () => boolean | void) => {
     backHandlersRef.current.push(handler);
@@ -2510,6 +2518,8 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       goBack,
       showExitToast,
       hasLowCreditAccount,
+      pendingProjectId,
+      setPendingProjectId,
     }),
     [
       activeAccountId,
@@ -2521,6 +2531,7 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       goBack,
       showExitToast,
       hasLowCreditAccount,
+      pendingProjectId,
     ]
   );
 

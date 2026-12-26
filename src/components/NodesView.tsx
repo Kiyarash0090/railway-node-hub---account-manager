@@ -45,8 +45,12 @@ import {
   extractEnvFromEntries,
   isRailwayManagedVariable,
   readSourceSelection,
+  LARGE_SOURCE_WARN_BYTES,
+  MANY_FILES_WARN_COUNT,
+  MAX_SOURCE_BYTES,
   SourceEntry,
 } from '../utils/sourceFiles';
+import { SpeedMeter, UploadProgressBar, type SourceProgress } from './UploadProgress';
 import {
   createRailwayProject,
   upsertRailwayVariable,
@@ -737,7 +741,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy, embedded = f
     serviceDeployStates,
     setServiceDeployState,
   } = useHubData();
-  const { activeAccountId, setActiveTab } = useHubUI();
+  const { activeAccountId, setActiveTab, pendingProjectId, setPendingProjectId } = useHubUI();
 
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
@@ -783,6 +787,8 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy, embedded = f
   const [updateSourceLabel, setUpdateSourceLabel] = useState('');
   const [updateSourceError, setUpdateSourceError] = useState<string | null>(null);
   const [isUpdatingSource, setIsUpdatingSource] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<SourceProgress | null>(null);
+  const updateAbortRef = useRef<AbortController | null>(null);
   // Variables read from the picked .env and from the service's current set.
   const [updateDetectedEnv, setUpdateDetectedEnv] = useState<{
     vars: Record<string, string>;
@@ -836,8 +842,24 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy, embedded = f
     zip?: File
   ) => {
     setUpdateSourceError(null);
+    const abort = new AbortController();
+    updateAbortRef.current = abort;
+    setUpdateProgress({ stage: 'reading', loaded: 0, total: 0, filesDone: 0, filesTotal: 0 });
     try {
-      const raw = await readSourceSelection({ kind, files, zip });
+      const raw = await readSourceSelection(
+        { kind, files, zip },
+        {
+          signal: abort.signal,
+          onProgress: (pr) =>
+            setUpdateProgress({
+              stage: 'reading',
+              loaded: pr.bytesDone,
+              total: pr.bytesTotal,
+              filesDone: pr.filesDone,
+              filesTotal: pr.filesTotal,
+            }),
+        }
+      );
       const entries = stripCommonRoot(raw);
       const total = entries.reduce((sum, e) => sum + (e.data ? e.data.length : 0), 0);
       if (total === 0) throw new Error('فایل یا پوشه‌ای برای آپلود پیدا نشد.');
@@ -855,6 +877,9 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy, embedded = f
       setUpdateSourceEntries(null);
       setUpdateSourceLabel('');
       setUpdateSourceError(err.message || 'خواندن سورس انتخاب‌شده ناموفق بود.');
+    } finally {
+      setUpdateProgress(null);
+      updateAbortRef.current = null;
     }
   };
 
@@ -874,17 +899,57 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy, embedded = f
     setIsUpdatingSource(true);
     setUpdateSourceError(null);
     const startedAt = Date.now();
+    const abort = new AbortController();
+    updateAbortRef.current = abort;
     try {
-      const bundle = await buildSourceTarball(updateSourceEntries, collectIgnorePatterns(updateSourceEntries));
+      setUpdateProgress({ stage: 'bundling', loaded: 0, total: 0 });
+      const bundle = await buildSourceTarball(
+        updateSourceEntries,
+        collectIgnorePatterns(updateSourceEntries),
+        {
+          signal: abort.signal,
+          onProgress: (pr) =>
+            setUpdateProgress({
+              stage: 'bundling',
+              loaded: pr.bytesDone,
+              total: pr.bytesTotal,
+              filesDone: pr.filesDone,
+              filesTotal: pr.filesTotal,
+            }),
+        }
+      );
 
+      const meter = new SpeedMeter();
+      let lastReport = 0;
+      setUpdateProgress({ stage: 'uploading', loaded: 0, total: bundle.blob.size });
       const upload = await uploadRailwaySource({
         token: acc.token,
         projectId: srv.projectId,
         environmentId: acc.projects.find((p) => p.id === srv.projectId)?.defaultEnvironmentId,
         serviceId: srv.id,
         archive: bundle.blob,
+        signal: abort.signal,
+        onProgress: (loaded, total) => {
+          const now = Date.now();
+          if (now - lastReport < 200 && loaded < total) return;
+          lastReport = now;
+          setUpdateProgress({
+            stage: 'uploading',
+            loaded,
+            total,
+            bytesPerSec: meter.sample(loaded),
+          });
+        },
+        onForwarding: () =>
+          setUpdateProgress({
+            stage: 'forwarding',
+            loaded: bundle.blob.size,
+            total: bundle.blob.size,
+          }),
       });
+      if (upload.cancelled) throw new Error('آپلود توسط شما لغو شد.');
       if (upload.error) throw new Error(upload.error);
+      setUpdateProgress({ stage: 'building' });
 
       // Push the variables onto the service before it builds, so the new code
       // starts with the .env values rather than an empty environment.
@@ -946,6 +1011,8 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy, embedded = f
       setUpdateSourceError(err.message || 'آپلود سورس ناموفق بود.');
     } finally {
       setIsUpdatingSource(false);
+      setUpdateProgress(null);
+      updateAbortRef.current = null;
     }
   };
 
@@ -1097,6 +1164,21 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy, embedded = f
     if (selectedProjectId !== 'all' && allProjects.some((p) => p.id === selectedProjectId)) return;
     setSelectedProjectId(allProjects[0].id);
   }, [allProjects, selectedProjectId]);
+
+  // Deep-link from a Home project card: select that project and scroll its
+  // card into view, so the tap lands on the project, not the account top.
+  useEffect(() => {
+    if (!pendingProjectId) return;
+    if (!allProjects.some((p) => p.id === pendingProjectId)) return;
+    setSelectedProjectId(pendingProjectId);
+    setPendingProjectId(null);
+    const t = window.setTimeout(() => {
+      document
+        .getElementById('nodes-project-card')
+        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 350);
+    return () => window.clearTimeout(t);
+  }, [pendingProjectId, allProjects, setPendingProjectId]);
 
   const debouncedSearchQuery = useDebouncedValue(searchQuery);
   const accountById = useMemo(() => new Map(accounts.map((a) => [a.id, a])), [accounts]);
@@ -2054,7 +2136,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy, embedded = f
 
       {/* Selected Project Detailed Info Card */}
       {selectedProject && (
-        <div className="rounded-[20px] glass-lite p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+        <div id="nodes-project-card" className="scroll-mt-24 rounded-[20px] glass-lite p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <div className="h-10 w-10 rounded-xl border bg-sky-500/10 border-sky-400/25 text-sky-400 flex items-center justify-center shrink-0">
               <FolderGit2 className="h-5 w-5" />
@@ -2737,6 +2819,37 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy, embedded = f
                 </div>
               )}
 
+              {updateSourceEntries &&
+                !updateProgress &&
+                (() => {
+                  const bytes = updateSourceEntries.reduce(
+                    (sum, e) => sum + (e.data ? e.data.length : 0),
+                    0
+                  );
+                  const count = updateSourceEntries.filter((e) => !e.directory).length;
+                  return bytes > LARGE_SOURCE_WARN_BYTES || count > MANY_FILES_WARN_COUNT ? (
+                    <div className="flex items-start gap-2 rounded-xl bg-amber-500/10 border border-amber-400/30 p-2.5 text-[11px] text-amber-300">
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                      <span className="leading-relaxed">
+                        سورس بزرگی انتخاب شده ({formatBytes(bytes)} · {count.toLocaleString('fa-IR')} فایل).
+                        آپلود بسته به سرعت اینترنت ممکن است چند دقیقه طول بکشد؛ سقف مجاز سورس{' '}
+                        {formatBytes(MAX_SOURCE_BYTES)} است.
+                      </span>
+                    </div>
+                  ) : null;
+                })()}
+
+              {updateProgress && (
+                <UploadProgressBar
+                  progress={updateProgress}
+                  onCancel={
+                    updateProgress.stage === 'building'
+                      ? undefined
+                      : () => updateAbortRef.current?.abort()
+                  }
+                />
+              )}
+
               {Object.keys(updateVars).length > 0 && (
                 <div className="rounded-xl border border-white/[0.1] bg-white/[0.03] p-2.5 space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
@@ -2791,14 +2904,22 @@ export const NodesView: React.FC<NodesViewProps> = ({ onOpenDeploy, embedded = f
 
               <div className="flex justify-end gap-2 pt-2 border-t border-white/[0.08]">
                 <button
-                  onClick={() => { setSourceUpdateService(null); setUpdateSourceEntries(null); setUpdateSourceLabel(''); }}
+                  onClick={() => {
+                    if (updateProgress) {
+                      updateAbortRef.current?.abort();
+                      return;
+                    }
+                    setSourceUpdateService(null);
+                    setUpdateSourceEntries(null);
+                    setUpdateSourceLabel('');
+                  }}
                   className="rounded-xl border border-white/[0.12] bg-white/[0.03] px-3.5 py-1.5 text-slate-300 hover:text-white transition"
                 >
-                  انصراف
+                  {updateProgress ? 'لغو آپلود' : 'انصراف'}
                 </button>
                 <button
                   onClick={handleUpdateSourceSubmit}
-                  disabled={isUpdatingSource || !updateSourceEntries}
+                  disabled={isUpdatingSource || !updateSourceEntries || Boolean(updateProgress)}
                   className="rounded-xl bg-slate-100 px-4 py-1.5 font-bold text-slate-950 hover:bg-white transition disabled:opacity-50 flex items-center gap-1.5 btn-press"
                 >
                   {isUpdatingSource && <RotateCw className="h-3.5 w-3.5 animate-spin" />}

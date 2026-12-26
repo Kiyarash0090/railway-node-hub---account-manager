@@ -703,3 +703,13 @@
 @media (prefers-reduced-motion: reduce) {
   .aurora-bg { animation: none; }
 }
+
+/* Indeterminate upload progress (phase with no known total) */
+@keyframes uploadIndeterminate {
+  0% { transform: translateX(320%); }
+  100% { transform: translateX(-120%); }
+}
+.upload-indeterminate { animation: uploadIndeterminate 1.4s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .upload-indeterminate { animation: none; width: 100%; opacity: 0.6; }
+}

@@ -213,7 +213,8 @@ async function readZipData(view: DataView, entry: ZipEntryMeta, maxBytes: number
 export async function readZipEntries(
   bytes: Uint8Array,
   maxUncompressedBytes: number,
-  shouldRead?: (path: string, isDirectory: boolean) => boolean
+  shouldRead?: (path: string, isDirectory: boolean) => boolean,
+  onProgress?: (filesDone: number, filesTotal: number, bytesDone: number, bytesTotal: number) => void
 ): Promise<ZipSourceEntry[]> {
   const view = new DataView(bytes.buffer as ArrayBuffer, bytes.byteOffset, bytes.byteLength);
   const metas = readCentralDirectory(view);
@@ -232,7 +233,15 @@ export async function readZipEntries(
 
   const entries: ZipSourceEntry[] = [];
   let inflatedSoFar = 0;
+  let processed = 0;
   for (const meta of metas) {
+    processed++;
+    // Yield periodically so a many-file zip does not freeze the tab and the
+    // progress bar can paint.
+    if (processed % 100 === 0) {
+      onProgress?.(processed, metas.length, inflatedSoFar, inflatedTotal);
+      await new Promise((r) => setTimeout(r, 0));
+    }
     if (meta.isSymlink) continue;
     if (meta.name.startsWith('__MACOSX/') || meta.name.endsWith('.DS_Store')) continue;
     if (meta.flags & 0x0001) {
@@ -255,6 +264,7 @@ export async function readZipEntries(
     });
   }
 
+  onProgress?.(metas.length, metas.length, inflatedSoFar, inflatedTotal);
   if (entries.length === 0) throw new Error('فایل zip خالی است.');
   return entries;
 }

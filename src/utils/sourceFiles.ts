@@ -15,6 +15,26 @@ export type { SourceEntry };
  *  refused early rather than read into memory and then rejected. */
 export const MAX_SOURCE_BYTES = 200 * 1024 * 1024;
 
+/** Above this, warn before uploading (slow uplink, tab memory) — not a cap. */
+export const LARGE_SOURCE_WARN_BYTES = 50 * 1024 * 1024;
+export const MANY_FILES_WARN_COUNT = 2000;
+
+export interface ReadProgress {
+  filesDone: number;
+  filesTotal: number;
+  bytesDone: number;
+  bytesTotal: number;
+}
+
+export interface ReadOptions {
+  onProgress?: (progress: ReadProgress) => void;
+  signal?: AbortSignal;
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new Error('خواندن فایل‌ها لغو شد.');
+}
+
 /** Files whose contents normally hold local secrets, surfaced as a warning. */
 const SENSITIVE_NAMES = /^(\.env(\..+)?|\.npmrc|\.netrc|id_(rsa|ed25519)|.*\.pem|.*\.p12)$/i;
 
@@ -74,8 +94,17 @@ function commonRootPrefix(paths: string[]): string {
   return `${root}/`;
 }
 
-/** Reads a folder picked with `<input webkitdirectory>`. */
-export async function readDirectoryFiles(files: FileList | File[]): Promise<SourceEntry[]> {
+/** Reads a folder picked with `<input webkitdirectory>`.
+ *
+ *  Many-file / large folders: ignore rules are applied from paths alone
+ *  before any content is read, the total size of what will actually be read
+ *  is checked against the cap up front (file sizes are known without
+ *  reading), contents are then read with a small concurrency pool while
+ *  reporting progress, yielding to the event loop so the tab stays alive. */
+export async function readDirectoryFiles(
+  files: FileList | File[],
+  opts: ReadOptions = {}
+): Promise<SourceEntry[]> {
   const picked: { file: File; relPath: string }[] = [];
   for (const file of Array.from(files)) {
     const relPath = ((file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name)
@@ -109,27 +138,52 @@ export async function readDirectoryFiles(files: FileList | File[]): Promise<Sour
   }
   const matcher = new IgnoreMatcher(collectIgnorePatterns(ignoreEntries));
 
-  const entries: SourceEntry[] = [];
-  let total = 0;
-  for (const { file, relPath } of picked) {
+  // Decide read vs placeholder from paths alone, then check the real total
+  // BEFORE reading a single byte — an over-limit folder fails instantly with
+  // a clear message instead of after minutes of reading.
+  const plan = picked.map(({ file, relPath }) => {
     const path = stripped(relPath);
-    if (matcher.ignores(path, false) && !mustReadDespiteIgnore(path)) {
-      entries.push({ path: relPath, data: null, directory: false });
-      continue;
-    }
-    total += file.size;
-    if (total > MAX_SOURCE_BYTES) {
-      throw new Error(
-        `حجم سورس انتخابی (${Math.round(total / 1024 / 1024)} مگابایت) بیش از حد مجاز است. پوشه‌های سنگین مثل dist یا build را قبل از انتخاب حذف کنید.`
-      );
-    }
-    entries.push({
-      path: relPath,
-      data: new Uint8Array(await file.arrayBuffer()),
-      directory: false,
-    });
+    const read = !matcher.ignores(path, false) || mustReadDespiteIgnore(path);
+    return { file, relPath, read };
+  });
+  const bytesTotal = plan.reduce((sum, p) => sum + (p.read ? p.file.size : 0), 0);
+  if (bytesTotal > MAX_SOURCE_BYTES) {
+    throw new Error(
+      `حجم سورس انتخابی (${Math.round(bytesTotal / 1024 / 1024)} مگابایت) بیش از حد مجاز (${Math.round(MAX_SOURCE_BYTES / 1024 / 1024)} مگابایت) است. پوشه‌های سنگین مثل dist یا build را قبل از انتخاب حذف کنید یا آن‌ها را در .railwayignore بگذارید.`
+    );
   }
 
+  const entries: SourceEntry[] = new Array(plan.length);
+  let filesDone = 0;
+  let bytesDone = 0;
+  let cursor = 0;
+  const report = () =>
+    opts.onProgress?.({ filesDone, filesTotal: plan.length, bytesDone, bytesTotal });
+  report();
+
+  // Small pool: many small files read far faster in parallel, while a few
+  // huge files still cannot stampede memory (total is capped above).
+  const workers = Array.from({ length: Math.min(8, plan.length) }, async () => {
+    for (;;) {
+      throwIfAborted(opts.signal);
+      const i = cursor++;
+      if (i >= plan.length) return;
+      const { file, relPath, read } = plan[i];
+      entries[i] = read
+        ? { path: relPath, data: new Uint8Array(await file.arrayBuffer()), directory: false }
+        : { path: relPath, data: null, directory: false };
+      filesDone++;
+      if (read) bytesDone += file.size;
+      if (filesDone % 25 === 0 || filesDone === plan.length) {
+        report();
+        // Let the progress bar paint; without this a 10k-file folder
+        // starves rendering between microtasks.
+        await new Promise((r) => setTimeout(r, 0));
+      }
+    }
+  });
+  await Promise.all(workers);
+  report();
   return entries;
 }
 
@@ -227,10 +281,13 @@ export function extractEnvFromEntries(entries: SourceEntry[]): {
  *  ignore files, pass two inflates everything they don't exclude — a zip
  *  full of node_modules no longer expands into tab memory just to be
  *  dropped by the bundler. */
-export async function readZipArchive(file: File): Promise<SourceEntry[]> {
+export async function readZipArchive(file: File, opts: ReadOptions = {}): Promise<SourceEntry[]> {
   if (file.size > MAX_SOURCE_BYTES) {
-    throw new Error('حجم فایل zip بیش از حد مجاز است.');
+    throw new Error(
+      `حجم فایل zip (${Math.round(file.size / 1024 / 1024)} مگابایت) بیش از حد مجاز (${Math.round(MAX_SOURCE_BYTES / 1024 / 1024)} مگابایت) است.`
+    );
   }
+  throwIfAborted(opts.signal);
   const bytes = new Uint8Array(await file.arrayBuffer());
   const prefix = commonRootPrefix(listZipEntryPaths(bytes));
   const stripped = (path: string) =>
@@ -241,27 +298,36 @@ export async function readZipArchive(file: File): Promise<SourceEntry[]> {
   );
   const matcher = new IgnoreMatcher(collectIgnorePatterns(ignorePass));
 
-  return readZipEntries(bytes, MAX_SOURCE_BYTES, (path) => {
-    if (path.split('/').some((part) => NEVER_UPLOADED.has(part))) return false;
-    const strippedPath = stripped(path);
-    return !matcher.ignores(strippedPath, false) || mustReadDespiteIgnore(strippedPath);
-  });
+  return readZipEntries(
+    bytes,
+    MAX_SOURCE_BYTES,
+    (path) => {
+      if (path.split('/').some((part) => NEVER_UPLOADED.has(part))) return false;
+      const strippedPath = stripped(path);
+      return !matcher.ignores(strippedPath, false) || mustReadDespiteIgnore(strippedPath);
+    },
+    (filesDone, filesTotal, bytesDone, bytesTotal) =>
+      opts.onProgress?.({ filesDone, filesTotal, bytesDone, bytesTotal })
+  );
 }
 
 export { parseDockerfile, findAndParseDockerfile, type DockerfileConfig } from './dockerfileParser';
 
 /** Reads any supported selection into source entries. */
-export async function readSourceSelection(selection: {
-  kind: 'directory' | 'zip';
-  files?: FileList | File[];
-  zip?: File;
-}): Promise<SourceEntry[]> {
+export async function readSourceSelection(
+  selection: {
+    kind: 'directory' | 'zip';
+    files?: FileList | File[];
+    zip?: File;
+  },
+  opts: ReadOptions = {}
+): Promise<SourceEntry[]> {
   if (selection.kind === 'zip') {
     if (!selection.zip) throw new Error('فایل zip انتخاب نشده است.');
-    return readZipArchive(selection.zip);
+    return readZipArchive(selection.zip, opts);
   }
   if (!selection.files || selection.files.length === 0) {
     throw new Error('پوشه‌ای انتخاب نشده است.');
   }
-  return readDirectoryFiles(selection.files);
+  return readDirectoryFiles(selection.files, opts);
 }

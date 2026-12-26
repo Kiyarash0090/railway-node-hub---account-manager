@@ -118,7 +118,6 @@ const AppContent: React.FC = () => {
         <div className="flex min-w-0 flex-1 flex-col">
           <Topbar
             onOpenAddAccount={handleOpenAddAccount}
-            onOpenDeploy={openDeploy}
             onOpenSearch={() => setIsSearchOpen(true)}
           />
 
