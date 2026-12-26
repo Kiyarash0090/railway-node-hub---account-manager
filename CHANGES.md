@@ -1,3 +1,25 @@
+# Railway Node Hub — Idle suspension (zero background activity when app closed)
+
+- Bot long-polling (Telegram + Bale) and the budget monitor now run only
+  while a client is present in the app. The client heartbeats every 30s
+  while open and visible (`POST /api/presence`); any authenticated browser
+  API request also counts as presence. Internal bot loopback calls and
+  public health/auth routes never count.
+- ~2 minutes after the last presence (grace period, tunable via
+  `HUB_IDLE_SUSPEND_SECONDS`), polling loops are aborted and awaited and
+  the monitor timer is cleared: the process emits zero outbound traffic,
+  so with Railway Serverless enabled on the hub service it can sleep and
+  stop consuming compute. Nothing starts at boot until first presence;
+  presence returning resumes everything automatically, exactly once
+  (serialized lifecycle, no duplicate polling).
+- Trade-off by design: bot replies and budget alerts only happen while
+  the app is open or was open within the grace period. Settings toggles
+  still govern what runs while present; config saved while suspended
+  applies on resume. `/api/telegram/bot-status` now also reports
+  `suspended`, `botRunning`, `lastPresenceAt`, `graceSeconds`.
+
+---
+
 # Railway Node Hub — Resource-usage data: fast + CPU/network fixed
 
 - **Immediate fetch:** telemetry for the account on screen is fetched as

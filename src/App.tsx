@@ -15,6 +15,7 @@ import {
   preloadAllViewsIdle,
 } from './lazyViews';
 import { useMobileSwipe, MOBILE_NAV_TABS } from './hooks/useMobileSwipe';
+import { apiFetch } from './services/authApi';
 import { CornerDownLeft, Loader2 } from 'lucide-react';
 
 /** Shown only while a tab chunk is still in flight (first visit before the
@@ -47,6 +48,29 @@ const AppContent: React.FC = () => {
 
   useEffect(() => {
     preloadAllViewsIdle();
+  }, []);
+
+  // Presence heartbeat: while the app is open and visible, tell the server
+  // every 30s so bot polling + budget monitor keep running. When the app
+  // closes (or stays hidden), heartbeats stop and the server suspends all
+  // background activity after a short grace period, letting Railway
+  // Serverless sleep the service. Authenticated API traffic also counts
+  // as presence server-side; this covers idle reading with no sync.
+  useEffect(() => {
+    const beat = () => {
+      if (document.visibilityState !== 'visible') return;
+      apiFetch('/api/presence', { method: 'POST' }).catch(() => {});
+    };
+    beat();
+    const timer = window.setInterval(beat, 30_000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') beat();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, []);
 
   // ⌘K / Ctrl+K opens the global search palette.

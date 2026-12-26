@@ -39,7 +39,9 @@ import { tgGetMe, tgSendMessage, tgSendDocument, tgDownloadFile, tgErrorToPersia
 import { normalizeGitHubRepo } from './src/utils/githubRepo';
 import {
   initInternalSecret,
-  startBot,
+  initIdleSuspension,
+  notePresence,
+  getIdleStatus,
   stopBot,
   restartBot,
   setPort as setBotPort,
@@ -193,7 +195,12 @@ async function startServer() {
   // loopback without a browser session (see auth.verifyInternalBotHeader).
   initInternalSecret();
   setBotPort(PORT);
-  startBot();
+  // Idle suspension: bot polling + budget monitor run only while a client
+  // is present in the app (see bot/index.ts). Nothing starts at boot; the
+  // first heartbeat/authenticated API request resumes background activity,
+  // and ~2 minutes after the app closes it all stops so the process emits
+  // no outbound traffic and Railway Serverless can sleep the service.
+  initIdleSuspension();
 
   // gzip for JSON API responses (full-state GET/409 payloads are MBs) and
   // static assets. Default threshold (1kb) keeps tiny responses uncompressed.
@@ -212,6 +219,23 @@ async function startServer() {
   });
 
   app.use('/api', authGuard);
+
+  // Presence: any authenticated browser API request counts as "user is in
+  // the app" and keeps bot/monitor running. Internal bot loopback calls
+  // (req.user === '__bot__') must NOT count — they would keep the service
+  // awake forever. Public health/auth routes are mounted before this and
+  // never count either.
+  app.use('/api', (req, res, next) => {
+    const user = (req as any).user;
+    if (user && user !== '__bot__') notePresence();
+    next();
+  });
+
+  // Client heartbeat while the app is open and visible (every 30s), so
+  // background activity stays up even when no sync/API traffic happens.
+  app.post('/api/presence', (req, res) => {
+    res.json({ ok: true, ...getIdleStatus() });
+  });
 
   // Server-side app state (accounts, alerts) on Volume JSON file
   app.get('/api/state', (req, res) => {
@@ -263,6 +287,9 @@ async function startServer() {
       enabled: cfg?.botEnabled === true,
       monitorEnabled: cfg?.monitorEnabled === true,
       notificationsEnabled: cfg?.notificationsEnabled !== false,
+      // Idle suspension state: suspended=true means bot/monitor are
+      // stopped because no client is in the app right now.
+      ...getIdleStatus(),
     });
   });
 
