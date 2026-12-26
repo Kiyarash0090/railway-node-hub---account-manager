@@ -269,6 +269,46 @@ const ServiceCard = React.memo<ServiceCardProps>(
     const isDeploying = srv.status === 'deploying';
     const isSleeping = srv.status === 'sleeping';
 
+    // One icon action button, reused by every cluster spread over the card
+    // (power by the status, config in the title corner, domains by the
+    // domain line, logs/deploy by the Railway status line, delete alone
+    // in the bottom corner). Same dialogs/flows as the old ⋯ menu.
+    const actBtn = ({
+      label,
+      Icon,
+      onClick,
+      primary,
+      danger,
+      armed,
+      small,
+    }: {
+      label: string;
+      Icon: React.ComponentType<{ className?: string }>;
+      onClick: () => void;
+      primary?: boolean;
+      danger?: boolean;
+      armed?: boolean;
+      small?: boolean;
+    }) => (
+      <button
+        type="button"
+        title={label}
+        aria-label={label}
+        onClick={onClick}
+        className={`flex ${small ? 'h-7 w-7' : 'h-8 w-8'} shrink-0 items-center justify-center rounded-full transition btn-press ${
+          armed
+            ? 'bg-rose-500/25 text-rose-200 ring-1 ring-rose-400/60'
+            : danger
+              ? 'text-slate-400/80 hover:bg-rose-500/15 hover:text-rose-300'
+              : primary
+                ? 'btn-glass-primary'
+                : 'text-slate-300/80 hover:bg-white/10 hover:text-white'
+        }`}
+      >
+        <Icon className={small ? 'h-3.5 w-3.5' : 'h-4 w-4'} />
+      </button>
+    );
+
     return (
         <div
             style={{ animationDelay: `${Math.min(idx, 8) * 35}ms` }}
@@ -287,6 +327,7 @@ const ServiceCard = React.memo<ServiceCardProps>(
                 </span>
               </div>
 
+              <div className="flex items-center gap-1 shrink-0">
               {isHealthy && (
                 <span className="text-[10px] font-semibold text-emerald-400 shrink-0">
                   آنلاین
@@ -314,6 +355,22 @@ const ServiceCard = React.memo<ServiceCardProps>(
                   خواب
                 </span>
               )}
+              {/* Power controls sit with the status they change. */}
+              {actBtn({
+                label: 'ری‌استارت',
+                Icon: RotateCw,
+                primary: isHealthy || isCrashed || isDeploying,
+                onClick: () => handlers.onRestart(srv),
+              })}
+              {isHealthy
+                ? actBtn({ label: 'توقف سرویس', Icon: Square, onClick: () => handlers.onStop(srv) })
+                : actBtn({
+                    label: isSleeping ? 'بیدار کردن سرویس' : 'روشن کردن سرویس',
+                    Icon: Play,
+                    primary: isSleeping || isStopped,
+                    onClick: () => handlers.onStart(srv),
+                  })}
+              </div>
             </div>
 
             {/* Real Railway deployment status */}
@@ -323,6 +380,17 @@ const ServiceCard = React.memo<ServiceCardProps>(
                 {srv.deploymentStopped ? 'STOPPED' : srv.deploymentStatus || '—'}
               </span>
               {srv.deploymentStatusAt && <span>· {railTimeAgo(srv.deploymentStatusAt)}</span>}
+              {/* Logs and deploy actions ride on the deployment line. */}
+              <div className="ms-auto flex items-center gap-0.5" role="group" aria-label="لاگ و دیپلوی سرویس">
+                {actBtn({ label: 'لاگ‌ها', Icon: ScrollText, small: true, onClick: () => handlers.onLogs(srv) })}
+                {actBtn({ label: 'دیپلوی مجدد', Icon: Rocket, small: true, onClick: () => handlers.onRedeploy(srv) })}
+                {actBtn({
+                  label: isManualSource ? 'آپدیت با آپلود سورس جدید' : 'آپدیت دستی از آخرین سورس',
+                  Icon: UploadCloud,
+                  small: true,
+                  onClick: () => handlers.onUpdateSource(srv, isManualSource),
+                })}
+              </div>
             </div>
 
             {/* Live deploy state */}
@@ -581,21 +649,32 @@ const ServiceCard = React.memo<ServiceCardProps>(
                 <div className="text-[10px] font-mono text-slate-400 truncate mt-0.5">
                   {srv.imageOrRepo}
                 </div>
-                {srv.domains && srv.domains.length > 0 && (
-                  <a
-                    href={`https://${domainLabel(srv.domains[0])}`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 text-[10px] text-sky-400 hover:text-sky-300 mt-1 truncate"
-                  >
-                    <Globe className="h-2.5 w-2.5 shrink-0" />
-                    <span className="truncate">{domainLabel(srv.domains[0])}</span>
-                    {srv.domains.length > 1 && (
-                      <span className="text-slate-500 shrink-0">+{srv.domains.length - 1}</span>
-                    )}
-                    <ExternalLink className="h-2.5 w-2.5 shrink-0" />
-                  </a>
-                )}
+                <div className="mt-0.5 flex items-center gap-1 min-w-0">
+                  {srv.domains && srv.domains.length > 0 ? (
+                    <a
+                      href={`https://${domainLabel(srv.domains[0])}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex min-w-0 items-center gap-1 text-[10px] text-sky-400 hover:text-sky-300 truncate"
+                    >
+                      <Globe className="h-2.5 w-2.5 shrink-0" />
+                      <span className="truncate">{domainLabel(srv.domains[0])}</span>
+                      {srv.domains.length > 1 && (
+                        <span className="text-slate-500 shrink-0">+{srv.domains.length - 1}</span>
+                      )}
+                      <ExternalLink className="h-2.5 w-2.5 shrink-0" />
+                    </a>
+                  ) : (
+                    <span className="text-[10px] text-slate-500">بدون دامنه</span>
+                  )}
+                  {actBtn({ label: 'دامنه‌ها', Icon: Globe, small: true, onClick: () => handlers.onDomain(srv) })}
+                </div>
+              </div>
+              {/* Config cluster in the title corner. */}
+              <div className="flex shrink-0 items-center gap-0.5" role="group" aria-label="تنظیمات سرویس">
+                {actBtn({ label: 'تنظیمات بیلد و اجرا', Icon: Wrench, small: true, onClick: () => handlers.onBuildConfig(srv) })}
+                {actBtn({ label: 'متغیرهای محیطی', Icon: KeyRound, small: true, onClick: () => handlers.onEnv(srv) })}
+                {actBtn({ label: 'دیسک پایدار (Volume)', Icon: HardDrive, small: true, onClick: () => handlers.onVolume(srv) })}
               </div>
             </div>
 
@@ -629,7 +708,8 @@ const ServiceCard = React.memo<ServiceCardProps>(
             </div>
           </div>
 
-          {/* Status + all service actions as an icon row (no ⋯ menu) */}
+          {/* Status line; delete sits alone in the far corner, away
+              from the frequent actions spread over the card. */}
           <div className="pt-3 border-t border-white/[0.08]">
             <div className="flex items-center gap-2">
               <StatusDot tone={serviceDotTone(srv)} />
@@ -650,71 +730,15 @@ const ServiceCard = React.memo<ServiceCardProps>(
                   تأیید حذف قطعی از ریلوی؟
                 </span>
               )}
-            </div>
-            <div className="mt-2.5 flex flex-wrap items-center gap-1" role="group" aria-label="اکشن‌های سرویس">
-              {([
-                { label: 'لاگ‌ها', Icon: ScrollText, onClick: () => handlers.onLogs(srv) },
-                { label: 'متغیرهای محیطی', Icon: KeyRound, onClick: () => handlers.onEnv(srv) },
-                { label: 'دامنه‌ها', Icon: Globe, onClick: () => handlers.onDomain(srv) },
-                { label: 'تنظیمات بیلد و اجرا', Icon: Wrench, onClick: () => handlers.onBuildConfig(srv) },
-                { label: 'دیسک پایدار (Volume)', Icon: HardDrive, onClick: () => handlers.onVolume(srv) },
-                {
-                  label: 'ری‌استارت',
-                  Icon: RotateCw,
-                  primary: isHealthy || isCrashed || isDeploying,
-                  onClick: () => handlers.onRestart(srv),
-                },
-                { label: 'دیپلوی مجدد', Icon: Rocket, onClick: () => handlers.onRedeploy(srv) },
-                {
-                  label: isManualSource ? 'آپدیت با آپلود سورس جدید' : 'آپدیت دستی از آخرین سورس',
-                  Icon: UploadCloud,
-                  onClick: () => handlers.onUpdateSource(srv, isManualSource),
-                },
-                isHealthy
-                  ? { label: 'توقف سرویس', Icon: Square, onClick: () => handlers.onStop(srv) }
-                  : {
-                      label: isSleeping ? 'بیدار کردن سرویس' : 'روشن کردن سرویس',
-                      Icon: Play,
-                      primary: isSleeping || isStopped,
-                      onClick: () => handlers.onStart(srv),
-                    },
-                {
-                  label: confirmDelete ? 'تأیید حذف قطعی از ریلوی؟' : 'حذف سرویس',
-                  Icon: Trash2,
-                  danger: true,
-                  armed: confirmDelete,
-                  onClick: () => handlers.onDeleteClick(srv),
-                },
-              ] as {
-                label: string;
-                Icon: React.ComponentType<{ className?: string }>;
-                primary?: boolean;
-                danger?: boolean;
-                armed?: boolean;
-                onClick: () => void;
-              }[]).map(({ label, Icon, primary, danger, armed, onClick }) => (
-                <button
-                  key={label}
-                  type="button"
-                  title={label}
-                  aria-label={label}
-                  onClick={onClick}
-                  className={`flex h-9 min-w-0 flex-1 items-center justify-center rounded-full transition btn-press ${
-                    armed
-                      ? 'bg-rose-500/25 text-rose-200 ring-1 ring-rose-400/60'
-                      : danger
-                        ? 'text-slate-300/80 hover:bg-rose-500/15 hover:text-rose-300'
-                        : primary
-                          ? 'btn-glass-primary'
-                          : 'text-slate-300/80 hover:bg-white/10 hover:text-white'
-                  }`}
-                >
-                  <Icon className="h-4 w-4" />
-                </button>
-              ))}
+              {actBtn({
+                label: confirmDelete ? 'تأیید حذف قطعی از ریلوی؟' : 'حذف سرویس',
+                Icon: Trash2,
+                danger: true,
+                armed: confirmDelete,
+                onClick: () => handlers.onDeleteClick(srv),
+              })}
             </div>
           </div>
-
         </div>
     );
   }

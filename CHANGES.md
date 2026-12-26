@@ -1,3 +1,18 @@
+# Railway Node Hub — Service actions spread over the card
+
+- The ten service actions are no longer one icon row at the bottom of
+  the service card; they are grouped by meaning next to the content
+  they belong to: restart + stop/wake beside the status in the card
+  header (primary action olive), logs + redeploy + update-from-source
+  on the Railway deployment-status line, build/run settings + env vars
+  + volume in the title corner, the domains icon beside the domain
+  line («بدون دامنه» shown when there is none), and delete alone in
+  the bottom corner with the same two-step confirmation. Same
+  dialogs, flows, confirmations and Persian tooltips as before; no
+  ⋯ menu. Account cards and the account-detail ⋯ menu are unchanged.
+
+---
+
 # Railway Node Hub — Region on account card + service actions as icons
 
 - Accounts-tab cards now show a default-region chip (globe icon + current
