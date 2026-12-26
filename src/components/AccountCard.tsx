@@ -1,9 +1,15 @@
 import React, { useRef, useState } from 'react';
-import { Check, Copy, MoreHorizontal, Pencil, Pin, Plus, Tag, Trash2, X } from 'lucide-react';
-import type { RailwayAccount } from '../types';
+import { Check, Copy, Globe, MoreHorizontal, Pencil, Pin, Plus, Tag, Trash2, X } from 'lucide-react';
+import { regionLabel, type RailwayAccount } from '../types';
 import { useHubData, useHubUI } from '../context/HubContext';
 import { accountDotTone, CreditBar, StatusDot } from './glass';
-import { AccountActionsSheet, TagsDialog, renameAccountEverywhere } from './AccountActions';
+import {
+  AccountActionsSheet,
+  RegionDialog,
+  TagsDialog,
+  changeAccountRegion,
+  renameAccountEverywhere,
+} from './AccountActions';
 
 interface AccountCardProps {
   acc: RailwayAccount;
@@ -16,9 +22,10 @@ const stop = (e: React.SyntheticEvent) => e.stopPropagation();
 
 /** Minimal glass account card: status dot, name + rename/pin icons, plan,
  *  credit + bar, service count, masked token with copy icon, tag chips with
- *  an add-tag button, and a delete icon (two-step). The ⋯ button opens the
- *  slim card menu (Trial→Free convert + default region only); the full
- *  actions menu lives inside the account detail page, unchanged. */
+ *  an add-tag button, a default-region chip, and a delete icon (two-step).
+ *  The ⋯ button (Trial cards only) opens the slim card menu with just the
+ *  Trial→Free convert; the full actions menu lives inside the account
+ *  detail page, unchanged. */
 export const AccountCard = React.memo<AccountCardProps>(({ acc, serviceCount, idx = 0, onOpen }) => {
   const { updateAccount, deleteAccount, addLog, sendCustomAlert } = useHubData();
   const { setActiveAccountId, setActiveTab } = useHubUI();
@@ -29,6 +36,9 @@ export const AccountCard = React.memo<AccountCardProps>(({ acc, serviceCount, id
   const [tagsOpen, setTagsOpen] = useState(false);
   const [tagDraft, setTagDraft] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [regionOpen, setRegionOpen] = useState(false);
+  const [regionSavingCode, setRegionSavingCode] = useState<string | null>(null);
+  const [regionError, setRegionError] = useState<string | null>(null);
   const savingName = useRef(false);
 
   const depleted = acc.creditRemaining <= 0;
@@ -74,6 +84,25 @@ export const AccountCard = React.memo<AccountCardProps>(({ acc, serviceCount, id
       updateAccount(acc.id, { tags: [...tags, t] });
     }
     setTagDraft('');
+  };
+
+  const isTrial = /trial/i.test(acc.plan);
+
+  const handleRegionPick = async (code: string) => {
+    if (!code || code === acc.preferredRegion) {
+      setRegionOpen(false);
+      return;
+    }
+    setRegionSavingCode(code);
+    setRegionError(null);
+    try {
+      await changeAccountRegion(acc, code, { updateAccount, addLog, sendCustomAlert });
+      setRegionOpen(false);
+    } catch (e: any) {
+      setRegionError(e.message || 'تغییر ریجن اکانت ناموفق بود');
+    } finally {
+      setRegionSavingCode(null);
+    }
   };
 
   const handleDelete = () => {
@@ -163,6 +192,7 @@ export const AccountCard = React.memo<AccountCardProps>(({ acc, serviceCount, id
           <Pin className="h-3.5 w-3.5" fill={acc.pinned ? 'currentColor' : 'none'} />
         </button>
         <span className="chip-plan shrink-0">{trialLabel}</span>
+        {isTrial && (
         <button
           type="button"
           aria-label="گزینه‌های اکانت"
@@ -176,6 +206,7 @@ export const AccountCard = React.memo<AccountCardProps>(({ acc, serviceCount, id
         >
           <MoreHorizontal className="h-4 w-4" />
         </button>
+        )}
       </div>
 
       <div className="mt-3 flex items-baseline justify-between">
@@ -201,6 +232,24 @@ export const AccountCard = React.memo<AccountCardProps>(({ acc, serviceCount, id
         ) : typeof acc.creditExpiresInDays === 'number' && acc.creditExpiresInDays <= 7 ? (
           <span className="tabular-nums">· {acc.creditExpiresInDays} روز تا انقضای اعتبار</span>
         ) : null}
+        <span className="flex-1" />
+        <button
+          type="button"
+          aria-label="تغییر ریجن پیش‌فرض"
+          title="تغییر ریجن پیش‌فرض (سرویس‌های جدید)"
+          onClick={(e) => {
+            stop(e);
+            setRegionError(null);
+            setRegionOpen(true);
+          }}
+          onKeyDown={stop}
+          className="inline-flex min-w-0 max-w-[55%] shrink items-center gap-1 rounded-full border border-white/[0.14] px-2 py-0.5 text-[11px] text-slate-300 transition hover:border-lime-300/50 hover:text-lime-200 btn-press"
+        >
+          <Globe className="h-3 w-3 shrink-0 text-sky-400" />
+          <span className="truncate" dir="ltr">
+            {acc.preferredRegion ? regionLabel(acc.preferredRegion) : 'انتخاب ریجن'}
+          </span>
+        </button>
       </div>
 
       {/* Masked token + copy, delete at the end of the row */}
@@ -302,6 +351,15 @@ export const AccountCard = React.memo<AccountCardProps>(({ acc, serviceCount, id
 
       {sheetOpen && (
         <AccountActionsSheet acc={acc} variant="card" onClose={() => setSheetOpen(false)} />
+      )}
+      {regionOpen && (
+        <RegionDialog
+          acc={acc}
+          savingCode={regionSavingCode}
+          error={regionError}
+          onClose={() => setRegionOpen(false)}
+          onPick={(code) => void handleRegionPick(code)}
+        />
       )}
       {tagsOpen && (
         <TagsDialog

@@ -25,7 +25,9 @@ import {
   Rocket,
   DownloadCloud,
   ChevronDown,
-  MoreHorizontal,
+  ScrollText,
+  KeyRound,
+  UploadCloud,
 } from 'lucide-react';
 import {
   useHubData,
@@ -77,7 +79,7 @@ import {
 import { extractApiError } from '../utils/githubRepo';
 import { mapWithLimitSettled } from '../utils/concurrency';
 import { ServiceIcon } from './ServiceIcon';
-import { ActionSheet, serviceDotTone, StatusDot } from './glass';
+import { serviceDotTone, StatusDot } from './glass';
 
 /** "۲ دقیقه پیش" for a Railway statusUpdatedAt timestamp. */
 function railTimeAgo(iso?: string): string {
@@ -266,7 +268,6 @@ const ServiceCard = React.memo<ServiceCardProps>(
     const isCrashed = srv.status === 'crashed';
     const isDeploying = srv.status === 'deploying';
     const isSleeping = srv.status === 'sleeping';
-    const [sheetOpen, setSheetOpen] = useState(false);
 
     return (
         <div
@@ -628,91 +629,91 @@ const ServiceCard = React.memo<ServiceCardProps>(
             </div>
           </div>
 
-          {/* One primary action + overflow sheet with everything else */}
-          <div className="pt-3 border-t border-white/[0.08] flex items-center gap-2">
-            <StatusDot tone={serviceDotTone(srv)} />
-            <span className="min-w-0 flex-1 truncate text-[11px] text-slate-300/70">
-              {isHealthy
-                ? 'آنلاین'
-                : isDeploying
-                  ? 'در حال بیلد'
-                  : isCrashed
-                    ? 'خطای اجرا'
-                    : isSleeping
-                      ? 'خوابیده'
-                      : 'متوقف'}
-              {accountName ? ` · ${accountName}` : ''}
-            </span>
-            <button
-              type="button"
-              onClick={() => handlers.onLogs(srv)}
-              className="btn-glass hidden rounded-full px-3.5 py-1.5 text-[12px] font-semibold md:inline-flex"
-            >
-              لاگ
-            </button>
-            <button
-              type="button"
-              onClick={() => handlers.onEnv(srv)}
-              className="btn-glass hidden rounded-full px-3.5 py-1.5 text-[12px] font-semibold md:inline-flex"
-            >
-              متغیرها
-            </button>
-            {isHealthy || isCrashed || isDeploying ? (
-              <button
-                type="button"
-                onClick={() => handlers.onRestart(srv)}
-                className="btn-glass-primary rounded-full px-4 py-1.5 text-[12px] font-bold"
-              >
-                ری‌استارت
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => handlers.onStart(srv)}
-                className="btn-glass-primary rounded-full px-4 py-1.5 text-[12px] font-bold"
-              >
-                {isSleeping ? 'بیدار کن' : 'روشن کن'}
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setSheetOpen(true)}
-              className="btn-glass flex h-8 w-8 shrink-0 items-center justify-center rounded-full"
-              title="گزینه‌های بیشتر سرویس"
-              aria-label="گزینه‌های بیشتر سرویس"
-            >
-              <MoreHorizontal className="h-4 w-4" />
-            </button>
-          </div>
-
-          {sheetOpen && (
-            <ActionSheet
-              title={srv.name}
-              onClose={() => setSheetOpen(false)}
-              items={[
-                { label: 'لاگ‌ها', onClick: () => handlers.onLogs(srv) },
-                { label: 'متغیرهای محیطی', onClick: () => handlers.onEnv(srv) },
-                { label: 'دامنه‌ها', onClick: () => handlers.onDomain(srv) },
-                { label: 'تنظیمات بیلد و اجرا', onClick: () => handlers.onBuildConfig(srv) },
-                { label: 'دیسک پایدار (Volume)', onClick: () => handlers.onVolume(srv) },
-                { label: 'ری‌استارت', onClick: () => handlers.onRestart(srv) },
-                { label: 'دیپلوی مجدد', onClick: () => handlers.onRedeploy(srv) },
+          {/* Status + all service actions as an icon row (no ⋯ menu) */}
+          <div className="pt-3 border-t border-white/[0.08]">
+            <div className="flex items-center gap-2">
+              <StatusDot tone={serviceDotTone(srv)} />
+              <span className="min-w-0 flex-1 truncate text-[11px] text-slate-300/70">
+                {isHealthy
+                  ? 'آنلاین'
+                  : isDeploying
+                    ? 'در حال بیلد'
+                    : isCrashed
+                      ? 'خطای اجرا'
+                      : isSleeping
+                        ? 'خوابیده'
+                        : 'متوقف'}
+                {accountName ? ` · ${accountName}` : ''}
+              </span>
+              {confirmDelete && (
+                <span className="shrink-0 text-[11px] font-bold text-rose-300">
+                  تأیید حذف قطعی از ریلوی؟
+                </span>
+              )}
+            </div>
+            <div className="mt-2.5 flex flex-wrap items-center gap-1" role="group" aria-label="اکشن‌های سرویس">
+              {([
+                { label: 'لاگ‌ها', Icon: ScrollText, onClick: () => handlers.onLogs(srv) },
+                { label: 'متغیرهای محیطی', Icon: KeyRound, onClick: () => handlers.onEnv(srv) },
+                { label: 'دامنه‌ها', Icon: Globe, onClick: () => handlers.onDomain(srv) },
+                { label: 'تنظیمات بیلد و اجرا', Icon: Wrench, onClick: () => handlers.onBuildConfig(srv) },
+                { label: 'دیسک پایدار (Volume)', Icon: HardDrive, onClick: () => handlers.onVolume(srv) },
+                {
+                  label: 'ری‌استارت',
+                  Icon: RotateCw,
+                  primary: isHealthy || isCrashed || isDeploying,
+                  onClick: () => handlers.onRestart(srv),
+                },
+                { label: 'دیپلوی مجدد', Icon: Rocket, onClick: () => handlers.onRedeploy(srv) },
                 {
                   label: isManualSource ? 'آپدیت با آپلود سورس جدید' : 'آپدیت دستی از آخرین سورس',
+                  Icon: UploadCloud,
                   onClick: () => handlers.onUpdateSource(srv, isManualSource),
                 },
                 isHealthy
-                  ? { label: 'توقف سرویس', onClick: () => handlers.onStop(srv) }
-                  : { label: 'روشن کردن سرویس', onClick: () => handlers.onStart(srv) },
+                  ? { label: 'توقف سرویس', Icon: Square, onClick: () => handlers.onStop(srv) }
+                  : {
+                      label: isSleeping ? 'بیدار کردن سرویس' : 'روشن کردن سرویس',
+                      Icon: Play,
+                      primary: isSleeping || isStopped,
+                      onClick: () => handlers.onStart(srv),
+                    },
                 {
                   label: confirmDelete ? 'تأیید حذف قطعی از ریلوی؟' : 'حذف سرویس',
+                  Icon: Trash2,
                   danger: true,
-                  keepOpen: !confirmDelete,
+                  armed: confirmDelete,
                   onClick: () => handlers.onDeleteClick(srv),
                 },
-              ]}
-            />
-          )}
+              ] as {
+                label: string;
+                Icon: React.ComponentType<{ className?: string }>;
+                primary?: boolean;
+                danger?: boolean;
+                armed?: boolean;
+                onClick: () => void;
+              }[]).map(({ label, Icon, primary, danger, armed, onClick }) => (
+                <button
+                  key={label}
+                  type="button"
+                  title={label}
+                  aria-label={label}
+                  onClick={onClick}
+                  className={`flex h-9 min-w-0 flex-1 items-center justify-center rounded-full transition btn-press ${
+                    armed
+                      ? 'bg-rose-500/25 text-rose-200 ring-1 ring-rose-400/60'
+                      : danger
+                        ? 'text-slate-300/80 hover:bg-rose-500/15 hover:text-rose-300'
+                        : primary
+                          ? 'btn-glass-primary'
+                          : 'text-slate-300/80 hover:bg-white/10 hover:text-white'
+                  }`}
+                >
+                  <Icon className="h-4 w-4" />
+                </button>
+              ))}
+            </div>
+          </div>
 
         </div>
     );

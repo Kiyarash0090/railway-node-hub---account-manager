@@ -1,3 +1,24 @@
+# Railway Node Hub — Region on account card + service actions as icons
+
+- Accounts-tab cards now show a default-region chip (globe icon + current
+  region label, or «انتخاب ریجن» when unset) in the service-count row;
+  clicking it opens the same region picker dialog and saves through the
+  same logic as the detail menu (shared `changeAccountRegion`).
+- «تغییر ریجن پیش‌فرض» was removed from the card ⋯ menu, which now only
+  holds «تبدیل به Free» — so non-Trial cards have no ⋯ button at all.
+  The ⋯ menu inside account detail is unchanged (region still there).
+- Service cards: the ⋯ menu is gone. All ten actions are now an icon row
+  on the card (logs, env vars, domains, build/run settings, volume,
+  restart, redeploy, update-from-source, stop — or wake/start when
+  sleeping/stopped — and delete), each with a Persian tooltip/aria-label
+  and the same dialog/flow and confirmations as before (delete stays
+  two-step with an inline «تأیید حذف قطعی از ریلوی؟» prompt). The old
+  primary text button (ری‌استارت/بیدار کن) and the desktop لاگ/متغیرها
+  text buttons were replaced by this row; the primary action's icon is
+  highlighted olive instead.
+
+---
+
 # Railway Node Hub — Account actions on the card
 
 - Accounts-tab cards now carry the frequent actions as icons on the card

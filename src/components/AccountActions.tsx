@@ -57,6 +57,45 @@ export async function renameAccountEverywhere(
   });
 }
 
+
+/** Changes the account default region on Railway + in hub state. Shared by
+ *  the detail ⋯ menu and the region control on the accounts-list card. */
+export async function changeAccountRegion(
+  acc: RailwayAccount,
+  code: string,
+  deps: {
+    updateAccount: (id: string, patch: Partial<RailwayAccount>) => void;
+    addLog: (entry: { level: 'info' | 'warn'; serviceName: string; message: string }) => void;
+    sendCustomAlert: (title: string, body: string, kind: 'info' | 'warning') => void;
+  }
+): Promise<void> {
+  try {
+    const res = await setRailwayRegion({
+      token: acc.token,
+      region: code,
+      workspaceId: acc.workspaceId || undefined,
+    });
+    const err = extractApiError(res, '');
+    if (err) throw new Error(err);
+    if (res?.ok === false) throw new Error('ریلوی تغییر ریجن اکانت را نپذیرفت');
+    deps.updateAccount(acc.id, { preferredRegion: code });
+    deps.addLog({
+      level: 'warn',
+      serviceName: acc.name,
+      message: `[ACCOUNT_REGION] Default region changed to ${code} (${regionLabel(code)}) — applies to new deployments.`,
+    });
+    deps.sendCustomAlert(
+      'ریجن اکانت تغییر کرد',
+      `ریجن پیش‌فرض اکانت ${acc.name} به ${regionLabel(code)} تغییر کرد. سرویس‌های جدید در این ریجن ساخته می‌شوند؛ سرویس‌های موجود جابه‌جا نمی‌شوند.`,
+      'info'
+    );
+  } catch (e: any) {
+    const msg = e.message || 'تغییر ریجن اکانت ناموفق بود';
+    deps.sendCustomAlert('خطا در تغییر ریجن', msg, 'warning');
+    throw new Error(msg);
+  }
+}
+
 /**
  * The account ⋯ sheet, shared by the account detail header and the account
  * cards in the accounts list: rename (hub + Railway workspace), copy API
@@ -70,8 +109,8 @@ export const AccountActionsSheet: React.FC<{
   onRenameInline?: () => void;
   /** 'detail' (default): full menu inside the account page — unchanged.
    *  'card': slim menu from the accounts-list card; rename/pin/copy-token/
-   *  tags/delete live as icons on the card itself and resource usage is
-   *  not offered here, so only convert + region remain. */
+   *  tags/delete/region live on the card itself and resource usage is
+   *  not offered here, so only Trial→Free convert remains. */
   variant?: 'detail' | 'card';
 }> = ({ acc, onClose, onRenameInline, variant = 'detail' }) => {
   const { deleteAccount, refreshAccountBalances, updateAccount, addLog, sendCustomAlert } =
@@ -152,31 +191,11 @@ export const AccountActionsSheet: React.FC<{
     setRegionSavingCode(code);
     setRegionError(null);
     try {
-      const res = await setRailwayRegion({
-        token: acc.token,
-        region: code,
-        workspaceId: acc.workspaceId || undefined,
-      });
-      const err = extractApiError(res, '');
-      if (err) throw new Error(err);
-      if (res?.ok === false) throw new Error('ریلوی تغییر ریجن اکانت را نپذیرفت');
-      updateAccount(acc.id, { preferredRegion: code });
-      addLog({
-        level: 'warn',
-        serviceName: acc.name,
-        message: `[ACCOUNT_REGION] Default region changed to ${code} (${regionLabel(code)}) — applies to new deployments.`,
-      });
-      sendCustomAlert(
-        'ریجن اکانت تغییر کرد',
-        `ریجن پیش‌فرض اکانت ${acc.name} به ${regionLabel(code)} تغییر کرد. سرویس‌های جدید در این ریجن ساخته می‌شوند؛ سرویس‌های موجود جابه‌جا نمی‌شوند.`,
-        'info'
-      );
+      await changeAccountRegion(acc, code, { updateAccount, addLog, sendCustomAlert });
       setRegionOpen(false);
       onClose();
     } catch (e: any) {
-      const msg = e.message || 'تغییر ریجن اکانت ناموفق بود';
-      setRegionError(msg);
-      sendCustomAlert('خطا در تغییر ریجن', msg, 'warning');
+      setRegionError(e.message || 'تغییر ریجن اکانت ناموفق بود');
     } finally {
       setRegionSavingCode(null);
     }
@@ -268,7 +287,6 @@ export const AccountActionsSheet: React.FC<{
                 },
               ]
             : []),
-          { label: 'تغییر ریجن پیش‌فرض', keepOpen: true, onClick: () => setRegionOpen(true) },
         ]}
       />
     );
@@ -473,7 +491,7 @@ export const TagsDialog: React.FC<{
   );
 };
 
-const RegionDialog: React.FC<{
+export const RegionDialog: React.FC<{
   acc: RailwayAccount;
   savingCode: string | null;
   error: string | null;
