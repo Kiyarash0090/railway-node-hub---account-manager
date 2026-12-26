@@ -96,23 +96,52 @@ export async function changeAccountRegion(
   }
 }
 
+
+/** Converts a Trial account to Free via Railway. Shared by the detail ⋯
+ *  menu and the convert chip on the accounts-list card. Returns the
+ *  Persian error message on failure (caller decides how to show it),
+ *  null on success. */
+export async function convertAccountToFree(
+  acc: RailwayAccount,
+  deps: {
+    updateAccount: (id: string, patch: Partial<RailwayAccount>) => void;
+    addLog: (entry: { level: 'info' | 'warn'; serviceName: string; message: string }) => void;
+    sendCustomAlert: (title: string, body: string, kind: 'info' | 'warning') => void;
+    refreshAccountBalances: () => Promise<void> | void;
+  }
+): Promise<string | null> {
+  const res = await convertRailwayAccountToFree({
+    token: acc.token,
+    workspaceId: acc.workspaceId || undefined,
+  });
+  if (res.error) return res.error;
+  deps.updateAccount(acc.id, { plan: 'Free', isTrialing: false });
+  deps.addLog({
+    level: 'info',
+    serviceName: acc.name,
+    message: `[PLAN] Converted ${res.planBefore || 'Trial'} -> ${res.planAfter || 'Free'} via API.`,
+  });
+  deps.sendCustomAlert(
+    'پلن به Free تبدیل شد',
+    `اکانت ${acc.name} از Trial به Free تبدیل شد. سرویس‌ها روی Free باید Serverless (خواب خودکار) روشن داشته باشند.`,
+    'info'
+  );
+  void deps.refreshAccountBalances();
+  return null;
+}
+
 /**
- * The account ⋯ sheet, shared by the account detail header and the account
- * cards in the accounts list: rename (hub + Railway workspace), copy API
- * token, Trial→Free convert, default region, tags, metrics, delete (two-step).
- * `onRenameInline` lets the detail page keep its inline name editor; from a
- * card a small rename dialog opens instead.
+ * The account ⋯ sheet inside the account detail page (full menu, unchanged):
+ * rename (hub + Railway workspace), copy API token, Trial→Free convert,
+ * default region, tags, pin, metrics, delete (two-step). Accounts-list
+ * cards have no ⋯ menu anymore — every action lives on the card itself.
+ * `onRenameInline` lets the detail page keep its inline name editor.
  */
 export const AccountActionsSheet: React.FC<{
   acc: RailwayAccount;
   onClose: () => void;
   onRenameInline?: () => void;
-  /** 'detail' (default): full menu inside the account page — unchanged.
-   *  'card': slim menu from the accounts-list card; rename/pin/copy-token/
-   *  tags/delete/region live on the card itself and resource usage is
-   *  not offered here, so only Trial→Free convert remains. */
-  variant?: 'detail' | 'card';
-}> = ({ acc, onClose, onRenameInline, variant = 'detail' }) => {
+}> = ({ acc, onClose, onRenameInline }) => {
   const { deleteAccount, refreshAccountBalances, updateAccount, addLog, sendCustomAlert } =
     useHubData();
   const { setActiveAccountId, setActiveTab } = useHubUI();
@@ -158,27 +187,17 @@ export const AccountActionsSheet: React.FC<{
     }
     setConfirmConvert(false);
     setConverting(true);
-    const res = await convertRailwayAccountToFree({
-      token: acc.token,
-      workspaceId: acc.workspaceId || undefined,
+    const error = await convertAccountToFree(acc, {
+      updateAccount,
+      addLog,
+      sendCustomAlert,
+      refreshAccountBalances,
     });
     setConverting(false);
-    if (res.error) {
-      sendCustomAlert('خطا در تبدیل به Free', `اکانت ${acc.name}: ${res.error}`, 'warning');
+    if (error) {
+      sendCustomAlert('خطا در تبدیل به Free', `اکانت ${acc.name}: ${error}`, 'warning');
       return;
     }
-    updateAccount(acc.id, { plan: 'Free', isTrialing: false });
-    addLog({
-      level: 'info',
-      serviceName: acc.name,
-      message: `[PLAN] Converted ${res.planBefore || 'Trial'} -> ${res.planAfter || 'Free'} via API.`,
-    });
-    sendCustomAlert(
-      'پلن به Free تبدیل شد',
-      `اکانت ${acc.name} از Trial به Free تبدیل شد. سرویس‌ها روی Free باید Serverless (خواب خودکار) روشن داشته باشند.`,
-      'info'
-    );
-    void refreshAccountBalances();
     onClose();
   };
 
@@ -263,31 +282,6 @@ export const AccountActionsSheet: React.FC<{
         error={regionError}
         onClose={onClose}
         onPick={(code) => void handleRegionChange(code)}
-      />
-    );
-  }
-
-  if (variant === 'card') {
-    return (
-      <ActionSheet
-        title={acc.name}
-        onClose={onClose}
-        items={[
-          ...(/trial/i.test(acc.plan)
-            ? [
-                {
-                  label: converting
-                    ? 'در حال تبدیل…'
-                    : confirmConvert
-                      ? 'تأیید تبدیل به Free؟'
-                      : 'تبدیل به Free',
-                  disabled: converting,
-                  keepOpen: true,
-                  onClick: () => void handleConvertToFree(),
-                },
-              ]
-            : []),
-        ]}
       />
     );
   }

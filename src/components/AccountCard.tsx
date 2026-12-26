@@ -1,13 +1,13 @@
 import React, { useRef, useState } from 'react';
-import { Check, Copy, Globe, MoreHorizontal, Pencil, Pin, Plus, Tag, Trash2, X } from 'lucide-react';
+import { Check, Copy, Globe, Pencil, Pin, Plus, Tag, Trash2, X } from 'lucide-react';
 import { regionLabel, type RailwayAccount } from '../types';
 import { useHubData, useHubUI } from '../context/HubContext';
 import { accountDotTone, CreditBar, StatusDot } from './glass';
 import {
-  AccountActionsSheet,
   RegionDialog,
   TagsDialog,
   changeAccountRegion,
+  convertAccountToFree,
   renameAccountEverywhere,
 } from './AccountActions';
 
@@ -20,16 +20,15 @@ interface AccountCardProps {
 
 const stop = (e: React.SyntheticEvent) => e.stopPropagation();
 
-/** Minimal glass account card: status dot, name + rename/pin icons, plan,
- *  credit + bar, service count, masked token with copy icon, tag chips with
- *  an add-tag button, a default-region chip, and a delete icon (two-step).
- *  The ⋯ button (Trial cards only) opens the slim card menu with just the
- *  Trial→Free convert; the full actions menu lives inside the account
- *  detail page, unchanged. */
+/** Minimal glass account card: status dot, name + rename/pin icons, plan
+ *  (+ a Trial→Free convert chip on Trial cards), credit + bar, service
+ *  count, masked token with copy icon, tag chips with an add-tag button,
+ *  a default-region chip, and a delete icon (two-step). No ⋯ menu on the
+ *  card; the full actions menu lives inside the account detail page. */
 export const AccountCard = React.memo<AccountCardProps>(({ acc, serviceCount, idx = 0, onOpen }) => {
-  const { updateAccount, deleteAccount, addLog, sendCustomAlert } = useHubData();
+  const { updateAccount, deleteAccount, addLog, sendCustomAlert, refreshAccountBalances } =
+    useHubData();
   const { setActiveAccountId, setActiveTab } = useHubUI();
-  const [sheetOpen, setSheetOpen] = useState(false);
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState(acc.name);
   const [copied, setCopied] = useState(false);
@@ -39,6 +38,9 @@ export const AccountCard = React.memo<AccountCardProps>(({ acc, serviceCount, id
   const [regionOpen, setRegionOpen] = useState(false);
   const [regionSavingCode, setRegionSavingCode] = useState<string | null>(null);
   const [regionError, setRegionError] = useState<string | null>(null);
+  const [confirmConvert, setConfirmConvert] = useState(false);
+  const [converting, setConverting] = useState(false);
+  const [convertError, setConvertError] = useState<string | null>(null);
   const savingName = useRef(false);
 
   const depleted = acc.creditRemaining <= 0;
@@ -109,6 +111,26 @@ export const AccountCard = React.memo<AccountCardProps>(({ acc, serviceCount, id
     deleteAccount(acc.id);
     setActiveAccountId('');
     setActiveTab('accounts');
+  };
+
+  const handleConvertToFree = async () => {
+    if (converting) return;
+    if (!confirmConvert) {
+      setConfirmConvert(true);
+      window.setTimeout(() => setConfirmConvert(false), 4000);
+      return;
+    }
+    setConfirmConvert(false);
+    setConverting(true);
+    setConvertError(null);
+    const error = await convertAccountToFree(acc, {
+      updateAccount,
+      addLog,
+      sendCustomAlert,
+      refreshAccountBalances,
+    });
+    setConverting(false);
+    if (error) setConvertError(error);
   };
 
   const iconBtn =
@@ -193,21 +215,45 @@ export const AccountCard = React.memo<AccountCardProps>(({ acc, serviceCount, id
         </button>
         <span className="chip-plan shrink-0">{trialLabel}</span>
         {isTrial && (
-        <button
-          type="button"
-          aria-label="گزینه‌های اکانت"
-          title="گزینه‌های اکانت"
-          onClick={(e) => {
-            stop(e);
-            setSheetOpen(true);
-          }}
-          onKeyDown={stop}
-          className="btn-glass flex h-8 w-8 shrink-0 items-center justify-center rounded-full btn-press"
-        >
-          <MoreHorizontal className="h-4 w-4" />
-        </button>
+          <button
+            type="button"
+            aria-label="تبدیل به Free"
+            title="تبدیل پلن Trial به Free"
+            disabled={converting}
+            onClick={(e) => {
+              stop(e);
+              void handleConvertToFree();
+            }}
+            onKeyDown={stop}
+            className={`shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-bold transition btn-press disabled:opacity-60 ${
+              confirmConvert
+                ? 'border-lime-300/70 bg-lime-400/25 text-lime-100'
+                : 'border-lime-300/40 bg-lime-400/10 text-lime-200 hover:bg-lime-400/20'
+            }`}
+          >
+            {converting ? 'در حال تبدیل…' : confirmConvert ? 'تأیید تبدیل به Free؟' : 'تبدیل به Free'}
+          </button>
         )}
       </div>
+
+      {convertError && (
+        <div className="mt-2 flex items-start gap-1.5 rounded-xl border border-rose-400/35 bg-rose-500/10 px-2.5 py-1.5 text-[11px] leading-relaxed text-rose-200">
+          <span className="min-w-0 flex-1">خطا در تبدیل به Free: {convertError}</span>
+          <button
+            type="button"
+            aria-label="بستن خطا"
+            title="بستن"
+            onClick={(e) => {
+              stop(e);
+              setConvertError(null);
+            }}
+            onKeyDown={stop}
+            className="shrink-0 opacity-70 transition hover:opacity-100"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       <div className="mt-3 flex items-baseline justify-between">
         <span
@@ -349,9 +395,6 @@ export const AccountCard = React.memo<AccountCardProps>(({ acc, serviceCount, id
         </button>
       </div>
 
-      {sheetOpen && (
-        <AccountActionsSheet acc={acc} variant="card" onClose={() => setSheetOpen(false)} />
-      )}
       {regionOpen && (
         <RegionDialog
           acc={acc}

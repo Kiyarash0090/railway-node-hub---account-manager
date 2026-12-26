@@ -1,3 +1,16 @@
+# Railway Node Hub — Trial→Free convert on the account card
+
+- Trial accounts now show a «تبدیل به Free» chip on the accounts-list
+  card itself, next to the plan pill — same two-step confirmation and
+  the same convert logic as the detail menu (shared
+  `convertAccountToFree`); a failure (e.g. already admin of another
+  Free workspace) is shown inline on the card instead of only an alert.
+- The card ⋯ menu is gone entirely (convert was its last item), along
+  with the now-dead `variant="card"` sheet code. The ⋯ menu inside
+  account detail is unchanged, convert included.
+
+---
+
 # Railway Node Hub — Service actions spread over the card
 
 - The ten service actions are no longer one icon row at the bottom of
