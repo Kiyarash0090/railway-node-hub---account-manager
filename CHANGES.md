@@ -1,3 +1,16 @@
+# Railway Node Hub — Telegram backup actions restored in backup section
+
+- «ارسال پشتیبان به تلگرام» and «بازیابی از آخرین پشتیبان تلگرام»
+  (with the last-backup timestamp/file name and the two-step restore
+  confirmation) are back — inside the standalone «پشتیبان‌گیری و
+  بازیابی» section only. Bot settings («ربات تلگرام و بله») stay
+  backup-free; the modals are not re-merged. Telegram only, no Bale
+  backup actions. When no Telegram token/chat ID is saved, both
+  actions are disabled with a hint pointing to bot settings. File
+  download/restore unchanged; existing server endpoints reused.
+
+---
+
 # Railway Node Hub — Settings backup/bot separation
 
 - The two Settings rows no longer open the same combined modal.

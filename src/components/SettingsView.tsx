@@ -61,7 +61,7 @@ export const SettingsView: React.FC = () => {
       <Row
         icon={DatabaseBackup}
         title="پشتیبان‌گیری و بازیابی"
-        subtitle="دانلود JSON و بازیابی دیتابیس از فایل"
+        subtitle="ارسال بکاپ به تلگرام، دانلود JSON و بازیابی دیتابیس"
         onClick={() => setIsBackupOpen(true)}
         onWarm={preloadTelegramBackupModal}
       />
