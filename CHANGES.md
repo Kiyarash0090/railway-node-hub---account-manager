@@ -1,3 +1,14 @@
+# Railway Node Hub — Header account switcher ordering
+
+- The header account dropdown now lists: the selected account first,
+  then tagged accounts by remaining credit (highest first), then
+  untagged accounts by remaining credit (highest first). Ties keep
+  their previous order. Ordering applies within search results too
+  (a selected account that doesn't match the search isn't forced in).
+  Accounts tab, Home, and sync order are unchanged.
+
+---
+
 # Railway Node Hub — Bots always on, data refresh sleeps when idle
 
 - Telegram/Bale bots, when enabled in the panel, poll **always** —

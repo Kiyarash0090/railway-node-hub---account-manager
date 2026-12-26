@@ -181,14 +181,38 @@ export const Topbar: React.FC<TopbarProps> = ({ onOpenAddAccount, onOpenSearch }
   const debouncedSearchAccountQuery = useDebouncedValue(searchAccountQuery);
   const filteredDropdownAccounts = useMemo(() => {
     const q = debouncedSearchAccountQuery.trim().toLowerCase();
-    if (!q) return accounts;
-    return accounts.filter(
-      (a) =>
-        a.name.toLowerCase().includes(q) ||
-        a.email.toLowerCase().includes(q) ||
-        (a.tags || []).some((t) => t.toLowerCase().includes(q))
-    );
-  }, [accounts, debouncedSearchAccountQuery]);
+    const filtered = !q
+      ? accounts
+      : accounts.filter(
+          (a) =>
+            a.name.toLowerCase().includes(q) ||
+            a.email.toLowerCase().includes(q) ||
+            (a.tags || []).some((t) => t.toLowerCase().includes(q))
+        );
+    // Header switcher order: selected account first, then tagged accounts by
+    // remaining credit (desc), then untagged by remaining credit (desc).
+    // Original index breaks ties so the list doesn't jitter between syncs.
+    // Applies within search results; a selected account that doesn't match
+    // the search is not forced into the list.
+    const credit = (a: (typeof accounts)[number]) =>
+      Number.isFinite(a.creditRemaining) ? a.creditRemaining : 0;
+    return filtered
+      .map((account, index) => ({ account, index }))
+      .sort((x, y) => {
+        const a = x.account;
+        const b = y.account;
+        const aSelected = a.id === activeAccountId ? 0 : 1;
+        const bSelected = b.id === activeAccountId ? 0 : 1;
+        if (aSelected !== bSelected) return aSelected - bSelected;
+        const aTagged = (a.tags?.length ?? 0) > 0 ? 0 : 1;
+        const bTagged = (b.tags?.length ?? 0) > 0 ? 0 : 1;
+        if (aTagged !== bTagged) return aTagged - bTagged;
+        const byCredit = credit(b) - credit(a);
+        if (byCredit !== 0) return byCredit;
+        return x.index - y.index;
+      })
+      .map(({ account }) => account);
+  }, [accounts, debouncedSearchAccountQuery, activeAccountId]);
 
   const [dropdownMounted, dropdownExiting] = useDelayedUnmount(accountDropdownOpen, 160);
   const [bannerMounted, bannerExiting] = useDelayedUnmount(Boolean(deployJob), 180);
