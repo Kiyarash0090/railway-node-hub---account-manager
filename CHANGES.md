@@ -1,3 +1,19 @@
+# Railway Node Hub — Account pinning
+
+- Accounts can be pinned («سنجاق کردن» / «برداشتن سنجاق» in the card ⋯
+  menu — also in account detail, same sheet — or the pin button on each
+  header-dropdown row; pinning from the header neither switches account
+  nor closes the menu). Pinned cards/rows show an olive pin indicator.
+- Header switcher order: selected account first, then pinned by
+  remaining credit (desc), then tagged by credit (desc), then untagged
+  by credit (desc); stable tie-breaks, ordering applies within search
+  results. Accounts tab: pinned accounts first, chosen sort applies
+  within the pinned and unpinned groups. Home and sync order unchanged.
+- `pinned` is stored on the account in state like tags: survives sync
+  and backup/restore; old backups without it mean unpinned. No pin limit.
+
+---
+
 # Railway Node Hub — Telegram backup actions restored in backup section
 
 - «ارسال پشتیبان به تلگرام» and «بازیابی از آخرین پشتیبان تلگرام»

@@ -55,6 +55,11 @@ export const AccountsManager: React.FC<{ onOpenAddAccount: () => void }> = ({
         );
       })
       .sort((a, b) => {
+        // Pinned accounts always come first; the chosen sort applies
+        // within the pinned group and within the unpinned group.
+        const aPinned = a.pinned ? 0 : 1;
+        const bPinned = b.pinned ? 0 : 1;
+        if (aPinned !== bPinned) return aPinned - bPinned;
         if (sortBy === 'lowest-credit') return a.creditRemaining - b.creditRemaining;
         if (sortBy === 'highest-credit') return b.creditRemaining - a.creditRemaining;
         if (sortBy === 'name') return a.name.localeCompare(b.name);

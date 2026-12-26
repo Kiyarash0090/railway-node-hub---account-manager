@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { MoreHorizontal, Tag } from 'lucide-react';
+import { MoreHorizontal, Pin, Tag } from 'lucide-react';
 import type { RailwayAccount } from '../types';
 import { accountDotTone, CreditBar, StatusDot } from './glass';
 import { AccountActionsSheet } from './AccountActions';
@@ -45,6 +45,15 @@ export const AccountCard = React.memo<AccountCardProps>(({ acc, serviceCount, id
         >
           {acc.name}
         </span>
+        {acc.pinned && (
+          <span
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-lime-400/15 text-lime-300"
+            title="سنجاق‌شده"
+            aria-label="سنجاق‌شده"
+          >
+            <Pin className="h-3.5 w-3.5" fill="currentColor" />
+          </span>
+        )}
         <span className="chip-plan shrink-0">{trialLabel}</span>
         <button
           type="button"

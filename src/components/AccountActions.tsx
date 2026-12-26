@@ -289,6 +289,10 @@ export const AccountActionsSheet: React.FC<{
           },
         },
         {
+          label: acc.pinned ? 'برداشتن سنجاق' : 'سنجاق کردن',
+          onClick: () => updateAccount(acc.id, { pinned: !acc.pinned }),
+        },
+        {
           label: 'مصرف منابع',
           onClick: () => {
             // Resource usage lives inside the account page; land there

@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   ChevronDown,
   Home,
+  Pin,
   Plus,
   RefreshCw,
   Rocket,
@@ -160,6 +161,7 @@ export const Topbar: React.FC<TopbarProps> = ({ onOpenAddAccount, onOpenSearch }
     activeAccount,
     totalCreditsRemaining,
     syncAccountProjects,
+    updateAccount,
     isSyncingProjects,
     syncProgress,
     deployJob,
@@ -189,8 +191,9 @@ export const Topbar: React.FC<TopbarProps> = ({ onOpenAddAccount, onOpenSearch }
             a.email.toLowerCase().includes(q) ||
             (a.tags || []).some((t) => t.toLowerCase().includes(q))
         );
-    // Header switcher order: selected account first, then tagged accounts by
-    // remaining credit (desc), then untagged by remaining credit (desc).
+    // Header switcher order: selected account first, then pinned accounts
+    // by remaining credit (desc), then tagged by remaining credit (desc),
+    // then untagged by remaining credit (desc).
     // Original index breaks ties so the list doesn't jitter between syncs.
     // Applies within search results; a selected account that doesn't match
     // the search is not forced into the list.
@@ -204,6 +207,9 @@ export const Topbar: React.FC<TopbarProps> = ({ onOpenAddAccount, onOpenSearch }
         const aSelected = a.id === activeAccountId ? 0 : 1;
         const bSelected = b.id === activeAccountId ? 0 : 1;
         if (aSelected !== bSelected) return aSelected - bSelected;
+        const aPinned = a.pinned ? 0 : 1;
+        const bPinned = b.pinned ? 0 : 1;
+        if (aPinned !== bPinned) return aPinned - bPinned;
         const aTagged = (a.tags?.length ?? 0) > 0 ? 0 : 1;
         const bTagged = (b.tags?.length ?? 0) > 0 ? 0 : 1;
         if (aTagged !== bTagged) return aTagged - bTagged;
@@ -352,10 +358,18 @@ export const Topbar: React.FC<TopbarProps> = ({ onOpenAddAccount, onOpenSearch }
                         const isLow = !isDepleted && acc.creditRemaining < 0.5;
                         const isSelected = activeAccountId === acc.id;
                         return (
-                          <button
+                          <div
                             key={acc.id}
+                            role="button"
+                            tabIndex={0}
                             onClick={() => pickAccount(acc.id)}
-                            className={`flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-xs transition border ${
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                pickAccount(acc.id);
+                              }
+                            }}
+                            className={`flex w-full cursor-pointer items-center justify-between rounded-xl px-2.5 py-2 text-xs transition border ${
                               isSelected
                                 ? isDepleted
                                   ? 'bg-rose-500/15 border-rose-400/45 text-white font-medium'
@@ -407,7 +421,23 @@ export const Topbar: React.FC<TopbarProps> = ({ onOpenAddAccount, onOpenSearch }
                                 </span>
                               )}
                             </div>
-                          </button>
+                            <button
+                              type="button"
+                              aria-label={acc.pinned ? `برداشتن سنجاق ${acc.name}` : `سنجاق کردن ${acc.name}`}
+                              title={acc.pinned ? 'برداشتن سنجاق' : 'سنجاق کردن'}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                updateAccount(acc.id, { pinned: !acc.pinned });
+                              }}
+                              className={`mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition btn-press ${
+                                acc.pinned
+                                  ? 'bg-lime-400/15 text-lime-300 hover:bg-lime-400/25'
+                                  : 'text-slate-500 hover:bg-white/10 hover:text-slate-200'
+                              }`}
+                            >
+                              <Pin className="h-3.5 w-3.5" fill={acc.pinned ? 'currentColor' : 'none'} />
+                            </button>
+                          </div>
                         );
                       })
                     )}

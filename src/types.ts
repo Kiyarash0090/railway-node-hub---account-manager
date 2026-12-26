@@ -122,6 +122,9 @@ export interface RailwayAccount {
   preferredRegion?: string | null;
   /** User-defined labels on the account (filter/search in AccountsManager). */
   tags?: string[];
+  /** Pinned by the user: floats to the top of the header switcher (after
+   *  the selected account) and the Accounts tab. Absent = unpinned. */
+  pinned?: boolean;
 }
 
 /** Valid Railway workspace region codes → display labels. */
